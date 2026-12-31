@@ -11,7 +11,7 @@
 #define DEG2RAD 0.017453292519943295f
 #define G 9.80665f
 
-typedef enum { F_NONE, F_MPU, F_ICM20948, F_ICM426, F_BMI160, F_LSM6, F_UNSUPPORTED } family_t;
+typedef enum { F_NONE, F_MPU, F_ICM20948, F_ICM426, F_BMI160, F_LSM6, F_LSM6V, F_UNSUPPORTED } family_t;
 typedef enum { BUS_SPI, BUS_BB, BUS_I2C } bus_t;  // BB = software I2C on the SPI wires
 
 static family_t fam = F_NONE;
@@ -162,6 +162,7 @@ static bool identify(void) {
     if (rd(0x0F, &w, 1)) {
         const char *n = lsm_name(w);
         if (n) { fam = F_LSM6; name = n; return true; }
+        if (w == 0x70) { fam = F_LSM6V; name = "LSM6DSV16X"; return true; }  // newer register map
     }
     return false;
 }
@@ -268,6 +269,17 @@ bool imu_detect(void) {
             ok &= wr(0x0D, 0x02);                // gyro data ready -> INT1
             gscale = 0.070f * DEG2RAD; ascale = 0.000244f * G;
             break;
+        case F_LSM6V:  // LSM6DSV16X: CTRL1..CTRL8 at 0x10..0x17
+            ok &= wr(0x12, 0x44);                // CTRL3: BDU, auto-increment
+            ok &= wr(0x15, 0x04);                // CTRL6: gyro +-2000 dps
+            ok &= wr(0x17, 0x02);                // CTRL8: accel +-8 g
+            ok &= wr(0x13, 0x02);                // CTRL4: data-ready as pulses
+            ok &= wr(0x0D, 0x02);                // INT1_CTRL: gyro data ready -> INT1
+            ok &= wr(0x10, 0x06);                // CTRL1: accel 120 Hz, high-performance
+            ok &= wr(0x11, 0x06);                // CTRL2: gyro 120 Hz, high-performance
+            sleep_ms(20);
+            gscale = 0.070f * DEG2RAD; ascale = 0.000244f * G;
+            break;
         default:
             break;
     }
@@ -296,7 +308,8 @@ bool imu_read(float g[3], float a[3]) {
             for (int i = 0; i < 3; i++) { ar[i] = be(b + 2 * i); gr[i] = be(b + 6 + 2 * i); }
             break;
         case F_BMI160:
-        case F_LSM6:  // gyro xyz, accel xyz (little-endian)
+        case F_LSM6:
+        case F_LSM6V:  // gyro xyz, accel xyz (little-endian)
             if (!rd(fam == F_BMI160 ? 0x0C : 0x22, b, 12)) return false;
             for (int i = 0; i < 3; i++) { gr[i] = le(b + 2 * i); ar[i] = le(b + 6 + 2 * i); }
             break;

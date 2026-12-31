@@ -65,8 +65,8 @@ On a laptop without hardware: `python3 host/server.py --fake` and open http://lo
 5. **IMU** (SPI0): the header shows the chip and `@spi0`. Gyro z should read ~0 at rest and change
    sign when you turn the robot left vs right; accel should show ~9.8 on the vertical axis.
    "INT1 data-ready pulses" should run at ~100/s: 0 means the INT1 wire (GP2). Supported (auto-
-   detected, SPI first, then I2C0): MPU-6500/9250 family, ICM-20948, ICM-42688-P, BMI160,
-   LSM6DS3/DSL/DSO.
+   detected, SPI first, then I2C0): LSM6DSV16X (the one on this robot), MPU-6500/9250 family,
+   ICM-20948, ICM-42688-P, BMI160, LSM6DS3/DSL/DSO.
 6. **ADC (GP28)**: raw counts and pin voltage. If it's a battery divider, set `adc_divider` (for
    example 3.0 for a 20k/10k divider) to read the battery voltage.
 
