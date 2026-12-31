@@ -60,8 +60,11 @@ flash_uf2() {
     local tty; tty="$(our_tty)"
     if [ -n "$tty" ]; then
       echo "Asking the running j2m firmware to enter its bootloader ($tty)"
-      stty -F "$tty" raw -echo 115200 2>/dev/null || true
-      printf 'B\n' > "$tty" || true
+      # Pico SDK USB serial reboots into the bootloader when the host sets 1200 baud.
+      stty -F "$tty" 1200 2>/dev/null || true
+      if ! wait_for 5 boot_dev && [ -e "$tty" ]; then  # fallback: the firmware's own "B" command
+        python3 -c "import serial,time; s=serial.Serial('$tty',115200); time.sleep(0.2); s.write(b'B\n'); s.flush(); time.sleep(0.5); s.close()" 2>/dev/null || true
+      fi
     fi
     if ! wait_for 10 boot_dev; then
       warn "Pico 2 not in boot mode. Hold its BOOTSEL button, unplug and replug its USB cable, then release."
