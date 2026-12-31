@@ -1,0 +1,15 @@
+{
+  "port": "auto",
+  "http_port": 8080,
+  "left_motor": "A",
+  "invert_motor_a": false,
+  "invert_motor_b": false,
+  "left_encoder": 1,
+  "invert_encoder_1": false,
+  "invert_encoder_2": false,
+  "encoder_cpr": 560,
+  "wheel_radius_m": 0.0236,
+  "adc_divider": 1.0,
+  "max_duty": 1000,
+  "tof_names": ["S1", "S2", "S3", "S4", "S5", "S6"]
+}

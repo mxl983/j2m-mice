@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>j2m bring-up</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171b21; --line: #2a313b; --text: #e6e9ee; --dim: #8a94a3;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #4c9aff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: #2e6b3a; } .pill.bad { color: var(--bad); border-color: #7a2f2b; } .pill.warn { color: var(--warn); border-color: #6b5420; }
+  main { display: grid; gap: 14px; padding: 14px 16px 40px; grid-template-columns: minmax(0, 1fr) 360px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 980px) { main { grid-template-columns: minmax(0, 1fr); } #side { order: -1; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; display: flex; gap: 8px; align-items: center; }
+  h2 .grow { flex: 1; }
+  .tofgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 700px) { .tofgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tof { border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  .tof .hd { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+  .tof .hd b { font-size: 14px; }
+  .zones { display: grid; gap: 2px; }
+  .z { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 3px; font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: #0b0d10; }
+  .z.inv { background: repeating-linear-gradient(45deg, #222830, #222830 4px, #1b2027 4px, #1b2027 8px); color: var(--dim); font-weight: 400; }
+  .tof .msg { font-size: 11px; color: var(--dim); margin-top: 6px; min-height: 1.4em; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 3px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; color: var(--dim); font-weight: 400; }
+  th { color: var(--dim); font-weight: 600; font-size: 12px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 300px; margin: 0 auto; }
+  button { background: #222a34; color: var(--text); border: 1px solid #364150; border-radius: 8px; padding: 10px; font: inherit; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+  button:hover { border-color: var(--accent); }
+  button.held { background: var(--accent); color: #fff; }
+  .pad button { height: 64px; font-size: 22px; }
+  #stop { background: #5a1e1b; border-color: #8c2f2a; font-weight: 700; font-size: 15px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .row button { padding: 8px 10px; }
+  .tests { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
+  .small { font-size: 12px; color: var(--dim); }
+  input[type=range] { flex: 1; }
+  label.chk { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; color: var(--dim); text-transform: none; letter-spacing: 0; font-weight: 400; }
+  #log { font: 11px/1.45 ui-monospace, Menlo, monospace; color: var(--dim); max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 0; }
+  .mono { font-family: ui-monospace, Menlo, monospace; }
+  .warnbox { border: 1px solid #6b5420; color: var(--warn); background: #2a2210; border-radius: 6px; padding: 6px 8px; font-size: 12px; margin-top: 8px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>j2m bring-up</h1>
+  <span id="conn" class="pill">connecting…</span>
+  <span id="fw" class="pill">fw ?</span>
+  <span id="rate" class="pill">S ? Hz</span>
+  <span id="i2c" class="pill">I2C ?</span>
+  <span id="imuName" class="pill">IMU ?</span>
+  <span class="pill">manual only · policy off</span>
+</header>
+<main>
+  <div style="display:grid; gap:14px; min-width:0">
+    <section>
+      <h2>ToF sensors (VL53L5CX, mm) <span class="grow"></span>
+        <label class="chk"><input type="checkbox" id="flipR"> flip rows</label>
+        <label class="chk"><input type="checkbox" id="flipC"> flip cols</label>
+      </h2>
+      <div class="tofgrid" id="tofs"></div>
+      <div class="small" style="margin-top:8px">Raw zone order as the sensor reports it (flips are display only). Hatched = no valid target (status shown; valid is 5 or 9). Colour: red near → blue far (0–2 m).</div>
+    </section>
+    <section>
+      <h2>Wheel encoders</h2>
+      <table>
+        <tr><th></th><th>E1 (GP26/27)</th><th>E2 (GP3/22)</th></tr>
+        <tr><td>count</td><td id="e1c">–</td><td id="e2c">–</td></tr>
+        <tr><td>counts / s</td><td id="e1s">–</td><td id="e2s">–</td></tr>
+        <tr><td>surface speed (m/s)</td><td id="e1m">–</td><td id="e2m">–</td></tr>
+        <tr><td>edges on A / B pin</td><td id="e1e">–</td><td id="e2e">–</td></tr>
+        <tr><td>bad transitions</td><td id="e1b">–</td><td id="e2b">–</td></tr>
+      </table>
+      <div class="small" style="margin-top:6px">Spin a wheel by hand: both A and B edges should climb together. One pin stuck at 0 = that wire. Many bad transitions = noise or a loose wire.</div>
+      <div class="row"><button data-cmd="zero">Zero encoders</button></div>
+    </section>
+    <section>
+      <h2>IMU &amp; ADC</h2>
+      <table>
+        <tr><th></th><th>x</th><th>y</th><th>z</th></tr>
+        <tr><td>gyro (rad/s)</td><td id="gx">–</td><td id="gy">–</td><td id="gz">–</td></tr>
+        <tr><td>accel (m/s²)</td><td id="ax">–</td><td id="ay">–</td><td id="az">–</td></tr>
+      </table>
+      <div id="imuWarn" class="warnbox"></div>
+      <table style="margin-top:10px">
+        <tr><td>ADC GP28 raw (0–4095)</td><td id="adcRaw">–</td></tr>
+        <tr><td>pin voltage</td><td id="adcV">–</td></tr>
+        <tr><td>scaled (× adc_divider)</td><td id="adcS">–</td></tr>
+      </table>
+    </section>
+  </div>
+  <div id="side" style="display:grid; gap:14px; align-content:start; min-width:0">
+    <section>
+      <h2>Drive (hold)</h2>
+      <div class="pad">
+        <span></span><button data-drive="fwd">▲</button><span></span>
+        <button data-drive="left">⟲</button><button id="stop">STOP</button><button data-drive="right">⟳</button>
+        <span></span><button data-drive="back">▼</button><span></span>
+      </div>
+      <div class="row"><span class="small">power</span><input type="range" id="speed" min="5" max="100" value="30"><span id="speedV" class="mono">30%</span></div>
+      <div class="small">Keys: W/S/A/D or arrows (combine for curves), Space = stop. Releasing stops; the Pico also stops by itself 0.4 s after commands stop.</div>
+      <h2 style="margin-top:14px">Motor channel test (raw TB6612)</h2>
+      <div class="tests">
+        <button data-raw="A+">A fwd</button><button data-raw="A-">A rev</button>
+        <button data-raw="B+">B fwd</button><button data-raw="B-">B rev</button>
+      </div>
+      <table style="margin-top:8px">
+        <tr><td>applied duty A / B (Pico)</td><td id="duty" class="mono">–</td></tr>
+        <tr><td>mapping</td><td id="mapping" class="small">–</td></tr>
+      </table>
+      <div class="small" style="margin-top:6px">Use the channel test to see which wheel each channel turns and which encoder counts, then set <span class="mono">left_motor</span> / <span class="mono">invert_*</span> in <span class="mono">host/config.local.json</span> so ▲ drives both wheels forward.</div>
+    </section>
+    <section>
+      <h2>Bus &amp; log <span class="grow"></span><button data-cmd="info" style="padding:4px 8px">Refresh</button><button data-cmd="reinit_tof" style="padding:4px 8px">Re-init ToF</button></h2>
+      <div class="small">I2C devices found: <span id="scan" class="mono">–</span></div>
+      <div class="small" style="margin-bottom:6px">Expected: 0x30–0x35 (S1–S6) + IMU (usually 0x68/0x69/0x6a/0x6b).</div>
+      <pre id="log"></pre>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})}).catch(() => {});
+let zones = 16, built = false;
+
+function buildTof(n) {
+  const side = Math.round(Math.sqrt(zones));
+  $('tofs').innerHTML = Array.from({length: n}, (_, i) => `
+    <div class="tof" id="tof${i}">
+      <div class="hd"><b id="tn${i}">S${i + 1}</b><span id="ts${i}" class="pill">?</span></div>
+      <div class="zones" id="tz${i}" style="grid-template-columns:repeat(${side},1fr)">
+        ${Array.from({length: zones}, () => '<div class="z inv">–</div>').join('')}
+      </div>
+      <div class="msg" id="tm${i}"></div>
+    </div>`).join('');
+  built = true;
+}
+
+function colour(mm) {  // 0 -> red, 2000+ -> blue
+  const t = Math.max(0, Math.min(1, mm / 2000));
+  return `hsl(${t * 220}, 75%, ${58 - t * 8}%)`;
+}
+
+function order(n) {
+  const side = Math.round(Math.sqrt(n)), fr = $('flipR').checked, fc = $('flipC').checked, idx = [];
+  for (let r = 0; r < side; r++) for (let c = 0; c < side; c++)
+    idx.push((fr ? side - 1 - r : r) * side + (fc ? side - 1 - c : c));
+  return idx;
+}
+
+function pill(el, text, cls) { el.textContent = text; el.className = 'pill ' + (cls || ''); }
+const f = (x, d) => x === undefined || x === null ? '–' : Number(x).toFixed(d);
+
+function render(s) {
+  pill($('conn'), s.connected ? `Pico on ${s.port}` : 'Pico not connected', s.connected ? 'ok' : 'bad');
+  pill($('fw'), s.fw || 'fw ?');
+  pill($('rate'), `S ${s.status_hz} Hz`, s.status_hz >= 45 ? 'ok' : s.status_hz > 0 ? 'warn' : 'bad');
+  pill($('i2c'), s.i2c_hz ? `I2C ${s.i2c_hz / 1000} kHz` : 'I2C ?', s.i2c_hz === 1000000 ? 'ok' : s.i2c_hz ? 'warn' : '');
+  const imuFound = s.imu && s.imu.name && !['none', 'unknown', 'init failed'].includes(s.imu.name) && !s.imu.name.includes('needs');
+  pill($('imuName'), `IMU ${s.imu.name}${s.imu.addr && s.imu.addr !== '0x00' ? ' @' + s.imu.addr : ''}`, imuFound && s.imu_ok ? 'ok' : 'bad');
+
+  if (!built) buildTof(s.tof.length);
+  s.tof.forEach((t, i) => {
+    $('tn' + i).textContent = t.name;
+    const live = t.age_ms !== null && t.age_ms < 500;
+    const label = live ? `${t.hz} Hz · ${t.addr || ''}` : t.state === 'ok' ? 'stale' : t.state;
+    pill($('ts' + i), label, live ? (t.hz >= 25 ? 'ok' : 'warn') : 'bad');
+    $('tm' + i).textContent = live ? '' : (t.msg || (t.state === 'unknown' ? 'waiting for Pico…' : ''));
+    if (t.dist) {
+      const cells = $('tz' + i).children, idx = order(t.dist.length);
+      idx.forEach((k, j) => {
+        const st = t.status[k], ok = st === 5 || st === 9, el = cells[j];
+        if (!el) return;
+        el.className = 'z' + (ok ? '' : ' inv');
+        el.style.background = ok ? colour(t.dist[k]) : '';
+        el.textContent = ok ? t.dist[k] : (st === 255 ? '·' : 's' + st);
+        el.title = `zone ${k}: ${t.dist[k]} mm, status ${st}`;
+      });
+    }
+  });
+
+  if (s.enc) {
+    [0, 1].forEach(k => {
+      const e = s.enc[k], n = k + 1;
+      $(`e${n}c`).textContent = e.count;
+      $(`e${n}s`).textContent = f(e.cps, 0);
+      $(`e${n}m`).textContent = f(e.mps, 3);
+      $(`e${n}e`).textContent = `${e.edges_a} / ${e.edges_b}`;
+      $(`e${n}b`).textContent = e.bad;
+    });
+    ['x', 'y', 'z'].forEach((a, k) => { $('g' + a).textContent = f(s.gyro[k], 3); $('a' + a).textContent = f(s.accel[k], 2); });
+    $('adcRaw').textContent = s.adc.raw;
+    $('adcV').textContent = f(s.adc.pin_v, 3) + ' V';
+    $('adcS').textContent = f(s.adc.scaled_v, 2) + ' V';
+    $('duty').textContent = `${s.duty[0]} / ${s.duty[1]}`;
+  }
+  const w = $('imuWarn');
+  if (!imuFound && s.connected) {
+    w.style.display = 'block';
+    w.textContent = `No supported IMU answered on I2C0 (${s.imu.name}). The wiring spec has no IMU lines: if it is wired, it must share SDA GP8 / SCL GP9, 3V3 and GND.`;
+  } else w.style.display = 'none';
+
+  const c = s.config;
+  $('mapping').textContent = `left wheel = ch ${c.left_motor}${c.invert_motor_a ? ', A inverted' : ''}${c.invert_motor_b ? ', B inverted' : ''}`;
+  $('scan').textContent = s.scan && s.scan.length ? s.scan.join(' ') : 'none';
+  const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  log.textContent = s.log.join('\n');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+let failing = 0;
+async function poll() {
+  try {
+    const r = await fetch('/api/state', {cache: 'no-store'});
+    render(await r.json());
+    failing = 0;
+  } catch (e) {
+    if (++failing > 3) pill($('conn'), 'web server unreachable', 'bad');
+  }
+  setTimeout(poll, 100);
+}
+poll();
+
+// ---- driving ----
+const speed = () => $('speed').value / 100;
+$('speed').oninput = () => $('speedV').textContent = $('speed').value + '%';
+let timer = null, current = null;
+
+function send(cmd) {
+  if (!cmd) return;
+  if (cmd.raw) return post('/api/drive', {raw: cmd.raw});
+  post('/api/drive', {left: cmd.left, right: cmd.right});
+}
+function startDrive(cmd) {
+  current = cmd; send(cmd);
+  clearInterval(timer);
+  timer = setInterval(() => send(current), 100);
+}
+function stopDrive() {
+  clearInterval(timer); timer = null; current = null;
+  document.querySelectorAll('.held').forEach(b => b.classList.remove('held'));
+  post('/api/stop');
+}
+
+function padCmd(name) {
+  const s = speed();
+  return {fwd: {left: s, right: s}, back: {left: -s, right: -s}, left: {left: -s, right: s}, right: {left: s, right: -s}}[name];
+}
+function rawCmd(name) {
+  const d = Math.round(speed() * 1000), sign = name[1] === '+' ? 1 : -1;
+  return {raw: name[0] === 'A' ? [sign * d, 0] : [0, sign * d]};
+}
+
+function holdable(el, make) {
+  el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add('held'); startDrive(make()); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => el.addEventListener(ev, () => { if (el.classList.contains('held')) stopDrive(); }));
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+document.querySelectorAll('[data-drive]').forEach(b => holdable(b, () => padCmd(b.dataset.drive)));
+document.querySelectorAll('[data-raw]').forEach(b => holdable(b, () => rawCmd(b.dataset.raw)));
+$('stop').addEventListener('pointerdown', e => { e.preventDefault(); stopDrive(); });
+document.querySelectorAll('[data-cmd]').forEach(b => b.addEventListener('click', () => post('/api/cmd', {cmd: b.dataset.cmd})));
+
+const keys = new Set();
+const keyMap = {w: 'f', arrowup: 'f', s: 'b', arrowdown: 'b', a: 'l', arrowleft: 'l', d: 'r', arrowright: 'r'};
+function keyDrive() {
+  const v = (keys.has('f') ? 1 : 0) - (keys.has('b') ? 1 : 0);
+  const w = (keys.has('l') ? 1 : 0) - (keys.has('r') ? 1 : 0);
+  if (!v && !w) return stopDrive();
+  const s = speed(), turn = v ? 0.5 : 1;
+  const clip = x => Math.max(-1, Math.min(1, x));
+  const cmd = {left: clip(s * (v - turn * w)), right: clip(s * (v + turn * w))};
+  if (timer) current = cmd; else startDrive(cmd);
+}
+addEventListener('keydown', e => {
+  if (e.key === ' ') { e.preventDefault(); keys.clear(); return stopDrive(); }
+  const k = keyMap[e.key.toLowerCase()];
+  if (!k || e.repeat) return;
+  e.preventDefault(); keys.add(k); keyDrive();
+});
+addEventListener('keyup', e => { const k = keyMap[e.key.toLowerCase()]; if (k) { keys.delete(k); keyDrive(); } });
+addEventListener('blur', () => { keys.clear(); stopDrive(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { keys.clear(); stopDrive(); } });
+</script>
+</body>
+</html>
