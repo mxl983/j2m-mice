@@ -21,14 +21,21 @@ except ImportError:  # --fake works without pyserial
 
 N_TOF = 6
 PICO_VID = 0x2E8A
+SDK_CDC_PID = 0x0009  # Pico SDK USB serial on RP2350 (MicroPython boards use other PIDs)
+PRODUCT = "j2m-mouse"  # set in firmware/CMakeLists.txt
 DRIVE_FRESH_S = 0.3
 
 
 def find_port() -> str | None:
+    """Our firmware only: never open another Pico on the same Pi (e.g. a MicroPython motor board)."""
     if serial is None:
         return None
-    for p in list_ports.comports():
-        if p.vid == PICO_VID:
+    ports = list_ports.comports()
+    for p in ports:
+        if p.vid == PICO_VID and p.product == PRODUCT:
+            return p.device
+    for p in ports:  # firmware flashed before the product name existed
+        if p.vid == PICO_VID and p.pid == SDK_CDC_PID and (p.product or "") == "Pico":
             return p.device
     return None
 

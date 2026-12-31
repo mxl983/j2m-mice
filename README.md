@@ -13,21 +13,29 @@ cd j2m-mice
 ./setup.sh
 ```
 
-That one command installs packages, fetches the Pico SDK and builds picotool (first run: about
-15-25 min on a Zero 2), builds the firmware, flashes the Pico 2 over USB and starts the web page
-as a service (it also starts on every boot). At the end it prints the address, e.g.
+That one command installs `python3-serial` (the only package needed), flashes the prebuilt
+firmware (`firmware/prebuilt/j2m_fw.uf2`) by copying it onto the Pico's boot drive, and starts the
+web page as a service (it also starts on every boot). Nothing is compiled on the Pi, so it takes
+under a minute and fits in the Zero 2's memory. At the end it prints the address, e.g.
 `http://<hostname>.local:8080`. Open it from a phone or laptop on the same network.
 
-If the Pico can't be reached for flashing (e.g. it runs some other firmware), the script asks you
-to **hold BOOTSEL and replug the Pico's USB cable**, then carries on by itself.
+The Pico must be in the Zero's **inner micro-USB port (labelled USB)**, with a data cable. The
+outer port (PWR IN) is power only. A brand-new Pico 2 is flashed directly; one running this
+firmware is switched into its bootloader over USB. Otherwise the script asks you to **hold BOOTSEL
+and replug the Pico**, then carries on. It only ever talks to this firmware's USB device
+(`j2m-mouse`), never to another Pico on the same Pi.
 
 Later:
 
 ```bash
-git pull && ./setup.sh flash    # rebuild + reflash the Pico after firmware changes
+git pull && ./setup.sh flash    # reflash after the prebuilt firmware changes
 ./setup.sh web                  # restart the web page after host changes
+./setup.sh build                # compile the firmware on the Pi instead (slow; needs RAM + swap)
 journalctl -u j2m-web -f        # web server log
 ```
+
+Rebuilding the prebuilt firmware (on a PC with the Arm GNU toolchain + Pico SDK 2.3.1):
+`cmake -S firmware -B build -DPICO_SDK_PATH=... && make -C build && cp build/j2m_fw.uf2 firmware/prebuilt/`.
 
 On a laptop without hardware: `python3 host/server.py --fake` and open http://localhost:8080.
 
@@ -88,6 +96,7 @@ regulator (shared GND).
 ```
 setup.sh                 one-command setup / reflash / restart
 firmware/                Pico 2 firmware (C, Pico SDK 2.3.1)
+  prebuilt/j2m_fw.uf2    the built firmware that setup.sh flashes
   src/config.h           pin map, I2C speed, ToF resolution / rate, motor timeout
   src/main.c             motors, encoders, ADC, USB serial protocol (documented at the top)
   src/tof.c              VL53L5CX address assignment, init, polling

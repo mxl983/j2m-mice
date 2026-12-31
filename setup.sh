@@ -1,120 +1,104 @@
 #!/usr/bin/env bash
-# j2m one-command setup, run ON the Pi Zero 2 (Raspberry Pi OS, Pico 2 plugged in over USB):
+# j2m setup, run ON the Pi Zero 2 (Pico 2 plugged into the Zero's inner "USB" port):
 #
-#   ./setup.sh          everything: packages, Pico SDK + picotool, build + flash firmware, web page service
-#   ./setup.sh flash    rebuild + reflash the Pico only
+#   ./setup.sh          install the one package needed, flash the prebuilt firmware, start the web page
+#   ./setup.sh flash    reflash the prebuilt firmware (firmware/prebuilt/j2m_fw.uf2) only
 #   ./setup.sh web      (re)install + restart the web page service only
+#   ./setup.sh build    compile the firmware ON the Pi, then flash it (slow, needs ~1 GB of RAM+swap)
 #
-# Safe to re-run. The first run takes ~15-25 min on a Zero 2 (mostly compiling picotool and the SDK).
+# No compiler is needed for the normal path: the firmware is built on a PC and committed as a .uf2,
+# and flashing is a file copy onto the Pico's boot drive. Safe to re-run.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREBUILT="$REPO/firmware/prebuilt/j2m_fw.uf2"
 TOOLS="${J2M_TOOLS:-$HOME/.j2m}"
 SDK_TAG="2.3.1"
-PICOTOOL_TAG="2.3.1"
 SDK="$TOOLS/pico-sdk"
-PICOTOOL_DIR="$TOOLS/picotool-install/picotool"
-PICOTOOL="$PICOTOOL_DIR/picotool"
 FW_BUILD="$REPO/firmware/build"
-UF2="$FW_BUILD/j2m_fw.uf2"
 SERVICE=j2m-web
-JOBS=2  # 512 MB RAM: more parallel compiles can run out of memory
+BOOT_LABEL=RP2350           # the Pico 2's boot drive
+MNT=/mnt/j2m-pico
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
 
-install_packages() {
-  say "Installing packages (sudo)"
-  sudo apt-get update -y
-  sudo apt-get install -y git cmake build-essential pkg-config libusb-1.0-0-dev \
-    gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib \
-    python3 python3-serial
-}
-
-install_sdk() {
-  if [ -f "$SDK/pico_sdk_init.cmake" ] && [ -f "$SDK/lib/tinyusb/README.rst" ]; then
-    say "Pico SDK already in $SDK"
-    return
+install_runtime() {
+  if python3 -c "import serial" 2>/dev/null; then
+    say "python3-serial already installed"
+  else
+    say "Installing python3-serial (sudo)"
+    sudo apt-get install -y python3-serial || { sudo apt-get update -y && sudo apt-get install -y python3-serial; }
   fi
-  say "Fetching Pico SDK $SDK_TAG"
-  mkdir -p "$TOOLS"
-  rm -rf "$SDK"
-  git clone --depth 1 -b "$SDK_TAG" https://github.com/raspberrypi/pico-sdk "$SDK"
-  git -C "$SDK" submodule update --init --depth 1 lib/tinyusb
 }
 
-install_picotool() {
-  if [ -x "$PICOTOOL" ] && "$PICOTOOL" version >/dev/null 2>&1; then
-    say "picotool already built ($("$PICOTOOL" version | head -1))"
-    return
-  fi
-  say "Building picotool $PICOTOOL_TAG (takes a while on a Zero 2)"
-  local src="$TOOLS/picotool-src"
-  rm -rf "$src" "$TOOLS/picotool-build" "$TOOLS/picotool-install"
-  git clone --depth 1 -b "$PICOTOOL_TAG" https://github.com/raspberrypi/picotool "$src"
-  cmake -S "$src" -B "$TOOLS/picotool-build" -DPICO_SDK_PATH="$SDK" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$TOOLS/picotool-install" -DPICOTOOL_FLAT_INSTALL=1
-  make -C "$TOOLS/picotool-build" -j"$JOBS"
-  make -C "$TOOLS/picotool-build" install
-  sudo install -m 644 "$src/udev/60-picotool.rules" /etc/udev/rules.d/60-picotool.rules
-  sudo udevadm control --reload-rules && sudo udevadm trigger || true
-}
+# --- flashing by copying the .uf2 onto the boot drive ---------------------------------------
+boot_dev() { [ -e "/dev/disk/by-label/$BOOT_LABEL" ] && readlink -f "/dev/disk/by-label/$BOOT_LABEL" || true; }
 
-build_firmware() {
-  say "Building Pico 2 firmware"
-  cmake -S "$REPO/firmware" -B "$FW_BUILD" -DPICO_SDK_PATH="$SDK" -Dpicotool_DIR="$PICOTOOL_DIR" \
-    -DCMAKE_BUILD_TYPE=Release
-  make -C "$FW_BUILD" -j"$JOBS"
-  ls -l "$UF2"
-}
-
-pico_in_bootsel() { sudo "$PICOTOOL" info >/dev/null 2>&1; }
-
-kick_into_bootsel() {
-  # Ask whatever runs on the Pico to jump to its USB bootloader: our firmware ("B"), MicroPython.
-  for tty in /dev/serial/by-id/*Raspberry_Pi* /dev/serial/by-id/*MicroPython* /dev/ttyACM*; do
-    [ -e "$tty" ] || continue
-    sudo python3 - "$tty" <<'EOF' || true
-import sys, time, serial
-try:
-    s = serial.Serial(sys.argv[1], 115200, timeout=0.5)
-    s.write(b"B\n")
-    time.sleep(0.2)
-    s.write(b"\x03\x03import machine\r\nmachine.bootloader()\r\n")
-    time.sleep(0.3)
-    s.close()
-except Exception:
-    pass
-EOF
+our_tty() {  # only OUR firmware (never another Pico on this Pi, e.g. a MicroPython motor board)
+  local t
+  for t in /dev/serial/by-id/usb-Raspberry_Pi_j2m-mouse_*-if00 /dev/serial/by-id/usb-Raspberry_Pi_Pico_*-if00; do
+    [ -e "$t" ] && { echo "$t"; return; }
   done
+  true
 }
 
-flash_firmware() {
-  say "Flashing the Pico 2"
+wait_for() {  # wait_for <seconds> <command...>
+  local n=$(( $1 * 2 )); shift
+  for _ in $(seq 1 "$n"); do [ -n "$("$@")" ] && return 0; sleep 0.5; done
+  return 1
+}
+
+flash_uf2() {
+  local uf2="$1"
+  [ -f "$uf2" ] || { warn "missing $uf2"; exit 1; }
+  say "Flashing the Pico 2 with $(basename "$uf2")"
   local was_active=0
   if systemctl is-active --quiet "$SERVICE" 2>/dev/null; then was_active=1; sudo systemctl stop "$SERVICE"; fi
-  local done=0
-  if sudo "$PICOTOOL" load -f -x "$UF2"; then
-    done=1
-  else
-    warn "picotool could not reach the Pico directly; asking the running firmware to enter BOOTSEL"
-    kick_into_bootsel
-    for _ in $(seq 1 10); do pico_in_bootsel && break; sleep 0.5; done
-    if pico_in_bootsel && sudo "$PICOTOOL" load -x "$UF2"; then done=1; fi
+
+  if [ -z "$(boot_dev)" ]; then
+    local tty; tty="$(our_tty)"
+    if [ -n "$tty" ]; then
+      echo "Asking the running j2m firmware to enter its bootloader ($tty)"
+      stty -F "$tty" raw -echo 115200 2>/dev/null || true
+      printf 'B\n' > "$tty" || true
+    fi
+    if ! wait_for 10 boot_dev; then
+      warn "Pico 2 not in boot mode. Hold its BOOTSEL button, unplug and replug its USB cable, then release."
+      echo "Waiting up to 2 minutes..."
+      wait_for 120 boot_dev || { warn "No Pico boot drive appeared. Check the cable is a data cable in the Zero's inner USB port."; exit 1; }
+    fi
   fi
-  if [ "$done" = 0 ]; then
-    warn "Could not reach the Pico 2. Hold its BOOTSEL button, unplug and replug the USB cable, then release."
-    echo "Waiting up to 2 minutes for the Pico in BOOTSEL mode..."
-    for _ in $(seq 1 240); do pico_in_bootsel && break; sleep 0.5; done
-    if pico_in_bootsel && sudo "$PICOTOOL" load -x "$UF2"; then done=1; fi
+
+  local dev; dev="$(boot_dev)"
+  sudo mkdir -p "$MNT"
+  sudo mount "$dev" "$MNT"
+  sudo cp "$uf2" "$MNT/"
+  sync
+  sudo umount "$MNT" 2>/dev/null || true  # the Pico reboots as soon as the copy completes
+  if wait_for 20 our_tty; then
+    say "Firmware flashed; Pico is up on $(our_tty). It now boots the sensors (~5-15 s)."
+  else
+    warn "Copied the firmware, but the Pico's serial port did not come back. Replug it and run ./setup.sh flash."
   fi
   [ "$was_active" = 1 ] && sudo systemctl start "$SERVICE"
-  if [ "$done" = 1 ]; then
-    say "Firmware flashed. The Pico now boots the sensors (~5-15 s for the 6 ToF firmware uploads)."
-  else
-    warn "Flashing failed. Check the USB cable (must be a data cable) and run ./setup.sh flash again."
-    exit 1
+  true
+}
+
+# --- optional: compile on the Pi ------------------------------------------------------------
+build_firmware() {
+  say "Installing the ARM toolchain (sudo)"
+  sudo apt-get update -y
+  sudo apt-get install -y git cmake build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+  if [ ! -f "$SDK/pico_sdk_init.cmake" ] || [ ! -f "$SDK/lib/tinyusb/README.rst" ]; then
+    say "Fetching Pico SDK $SDK_TAG"
+    rm -rf "$SDK"; mkdir -p "$TOOLS"
+    git clone --depth 1 -b "$SDK_TAG" https://github.com/raspberrypi/pico-sdk "$SDK"
+    git -C "$SDK" submodule update --init --depth 1 lib/tinyusb
   fi
+  say "Building the firmware (the SDK also builds picotool once: slow on a Zero 2)"
+  cmake -S "$REPO/firmware" -B "$FW_BUILD" -DPICO_SDK_PATH="$SDK" -DCMAKE_BUILD_TYPE=Release
+  make -C "$FW_BUILD" -j1
 }
 
 install_web() {
@@ -137,21 +121,22 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
   sudo systemctl daemon-reload
-  sudo systemctl enable "$SERVICE" >/dev/null
+  sudo systemctl enable "$SERVICE" >/dev/null 2>&1
   sudo systemctl restart "$SERVICE"
-  sleep 1
+  sleep 2
   systemctl is-active --quiet "$SERVICE" || { warn "service did not start:"; sudo journalctl -u "$SERVICE" -n 30 --no-pager; exit 1; }
   local port
   port=$(python3 -c "import json;print(json.load(open('$REPO/host/config.json'))['http_port'])")
   say "Web page running:"
   echo "    http://$(hostname).local:$port"
-  for ip in $(hostname -I); do echo "    http://$ip:$port"; done
+  for ip in $(hostname -I); do case "$ip" in *:*) ;; *) echo "    http://$ip:$port" ;; esac; done
   echo "  logs: journalctl -u $SERVICE -f      stop: sudo systemctl stop $SERVICE"
 }
 
 case "${1:-all}" in
-  all) install_packages; install_sdk; install_picotool; build_firmware; flash_firmware; install_web ;;
-  flash) install_sdk; install_picotool; build_firmware; flash_firmware ;;
-  web) install_web ;;
-  *) echo "usage: $0 [all|flash|web]"; exit 2 ;;
+  all) install_runtime; flash_uf2 "$PREBUILT"; install_web ;;
+  flash) flash_uf2 "$PREBUILT" ;;
+  web) install_runtime; install_web ;;
+  build) build_firmware; flash_uf2 "$FW_BUILD/j2m_fw.uf2" ;;
+  *) echo "usage: $0 [all|flash|web|build]"; exit 2 ;;
 esac
