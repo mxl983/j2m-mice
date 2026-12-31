@@ -12,7 +12,7 @@
 #define G 9.80665f
 
 typedef enum { F_NONE, F_MPU, F_ICM20948, F_ICM426, F_BMI160, F_LSM6, F_UNSUPPORTED } family_t;
-typedef enum { BUS_SPI, BUS_I2C } bus_t;
+typedef enum { BUS_SPI, BUS_BB, BUS_I2C } bus_t;  // BB = software I2C on the SPI wires
 
 static family_t fam = F_NONE;
 static bus_t bus = BUS_SPI;
@@ -21,7 +21,48 @@ static const char *name = "none";
 static char where[8] = "-";
 static float gscale = 0, ascale = 0;  // raw -> rad/s, raw -> m/s^2
 
-// ---- transport: same register API over SPI (bit 7 = read) or I2C ----
+// ---- software I2C on the IMU's wires (module SCL = GP6, SDA = GP7), for boards strapped to I2C ----
+#define BB_SCL IMU_SCK_PIN
+#define BB_SDA IMU_MOSI_PIN
+static void bb_lo(uint p) { gpio_set_dir(p, GPIO_OUT); gpio_put(p, 0); }
+static void bb_hi(uint p) { gpio_set_dir(p, GPIO_IN); }  // released: pulled up
+static void bb_wait(void) { sleep_us(4); }                // ~100 kHz
+static void bb_start(void) { bb_hi(BB_SDA); bb_hi(BB_SCL); bb_wait(); bb_lo(BB_SDA); bb_wait(); bb_lo(BB_SCL); }
+static void bb_stop(void) { bb_lo(BB_SDA); bb_wait(); bb_hi(BB_SCL); bb_wait(); bb_hi(BB_SDA); bb_wait(); }
+static bool bb_write(uint8_t b) {
+    for (int i = 7; i >= 0; i--) {
+        if (b & (1 << i)) bb_hi(BB_SDA); else bb_lo(BB_SDA);
+        bb_wait(); bb_hi(BB_SCL); bb_wait(); bb_lo(BB_SCL);
+    }
+    bb_hi(BB_SDA); bb_wait(); bb_hi(BB_SCL); bb_wait();
+    bool ack = !gpio_get(BB_SDA);
+    bb_lo(BB_SCL);
+    return ack;
+}
+static uint8_t bb_read(bool last) {
+    uint8_t b = 0;
+    bb_hi(BB_SDA);
+    for (int i = 0; i < 8; i++) {
+        bb_wait(); bb_hi(BB_SCL); bb_wait();
+        b = (b << 1) | gpio_get(BB_SDA);
+        bb_lo(BB_SCL);
+    }
+    if (last) bb_hi(BB_SDA); else bb_lo(BB_SDA);
+    bb_wait(); bb_hi(BB_SCL); bb_wait(); bb_lo(BB_SCL); bb_hi(BB_SDA);
+    return b;
+}
+static void bb_setup(void) {
+    gpio_init(BB_SCL); gpio_init(BB_SDA);
+    gpio_pull_up(BB_SCL); gpio_pull_up(BB_SDA);
+    gpio_put(BB_SCL, 0); gpio_put(BB_SDA, 0);
+    bb_hi(BB_SCL); bb_hi(BB_SDA);
+    gpio_init(IMU_CS_PIN); gpio_set_dir(IMU_CS_PIN, GPIO_OUT); gpio_put(IMU_CS_PIN, 1);      // CS high = I2C mode
+    gpio_init(IMU_MISO_PIN); gpio_set_dir(IMU_MISO_PIN, GPIO_OUT); gpio_put(IMU_MISO_PIN, 0); // SA0 low
+    sleep_ms(2);
+    bb_stop();
+}
+
+// ---- transport: same register API over SPI (bit 7 = read), software I2C or I2C0 ----
 static bool rd(uint8_t reg, uint8_t *buf, size_t n) {
     if (bus == BUS_SPI) {
         uint8_t a = reg | 0x80;
@@ -30,6 +71,17 @@ static bool rd(uint8_t reg, uint8_t *buf, size_t n) {
         spi_read_blocking(IMU_SPI, 0x00, buf, n);
         gpio_put(IMU_CS_PIN, 1);
         return true;
+    }
+    if (bus == BUS_BB) {
+        bb_start();
+        bool ok = bb_write(addr << 1) && bb_write(reg);
+        if (ok) {
+            bb_start();
+            ok = bb_write((addr << 1) | 1);
+            for (size_t i = 0; ok && i < n; i++) buf[i] = bb_read(i == n - 1);
+        }
+        bb_stop();
+        return ok;
     }
     if (i2c_write_timeout_us(I2C_PORT, addr, &reg, 1, true, 5000) != 1) return false;
     return i2c_read_timeout_us(I2C_PORT, addr, buf, n, false, 5000 + n * 40) == (int)n;
@@ -42,6 +94,10 @@ static bool wr(uint8_t reg, uint8_t v) {
         gpio_put(IMU_CS_PIN, 0);
         spi_write_blocking(IMU_SPI, b, 2);
         gpio_put(IMU_CS_PIN, 1);
+    } else if (bus == BUS_BB) {
+        bb_start();
+        ok = bb_write(addr << 1) && bb_write(reg) && bb_write(v);
+        bb_stop();
     } else {
         b[0] = reg;
         ok = i2c_write_timeout_us(I2C_PORT, addr, b, 2, false, 5000) == 2;
@@ -50,9 +106,9 @@ static bool wr(uint8_t reg, uint8_t v) {
     return ok;
 }
 
-static void spi_setup(void) {
+static void spi_setup(int mode) {
     spi_init(IMU_SPI, IMU_SPI_HZ);
-    spi_set_format(IMU_SPI, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);  // mode 3: all supported chips
+    spi_set_format(IMU_SPI, 8, mode == 3 ? SPI_CPOL_1 : SPI_CPOL_0, mode == 3 ? SPI_CPHA_1 : SPI_CPHA_0, SPI_MSB_FIRST);
     gpio_set_function(IMU_SCK_PIN, GPIO_FUNC_SPI);
     gpio_set_function(IMU_MOSI_PIN, GPIO_FUNC_SPI);
     gpio_set_function(IMU_MISO_PIN, GPIO_FUNC_SPI);
@@ -110,13 +166,37 @@ static bool identify(void) {
     return false;
 }
 
+// Raw ID bytes, printed so a wiring fault can be told apart: all ff = MISO/SDO not driven
+// (not connected, chip unpowered or CS not reaching it); all 00 = MISO stuck low.
+static void print_ids(const char *how) {
+    uint8_t r75 = 0, r00 = 0, r0f = 0;
+    bool ok = rd(0x75, &r75, 1) & rd(0x00, &r00, 1) & rd(0x0F, &r0f, 1);
+    if (ok) printf("I imu_probe %s reg75=%02x reg00=%02x reg0f=%02x\n", how, r75, r00, r0f);
+    else printf("I imu_probe %s no ack\n", how);
+}
+
 static bool probe(void) {
     uint8_t dummy;
-    bus = BUS_SPI;
-    spi_setup();
-    rd(0x7F, &dummy, 1);  // BMI160 switches from I2C to SPI mode on the first CS edge
-    sleep_ms(1);
-    if (identify()) { snprintf(where, sizeof where, "spi0"); return true; }
+    static const int modes[2] = {3, 0};
+    for (int m = 0; m < 2; m++) {
+        bus = BUS_SPI;
+        spi_setup(modes[m]);
+        rd(0x7F, &dummy, 1);  // BMI160 switches from I2C to SPI mode on the first CS edge
+        sleep_ms(1);
+        if (identify()) { snprintf(where, sizeof where, "spi0"); return true; }
+        print_ids(modes[m] == 3 ? "spi0 mode3" : "spi0 mode0");
+    }
+    spi_deinit(IMU_SPI);
+    bus = BUS_BB;
+    bb_setup();
+    static const uint8_t bb_addrs[] = {0x68, 0x69, 0x6A, 0x6B};
+    for (unsigned i = 0; i < sizeof bb_addrs; i++) {
+        addr = bb_addrs[i];
+        if (identify()) { snprintf(where, sizeof where, "sw%02x", addr); return true; }
+        char how[32];
+        snprintf(how, sizeof how, "swi2c(GP6=SCL,GP7=SDA) 0x%02x", addr);
+        print_ids(how);
+    }
     bus = BUS_I2C;
     static const uint8_t addrs[] = {0x68, 0x69, 0x6A, 0x6B};
     for (unsigned i = 0; i < sizeof addrs; i++) {
