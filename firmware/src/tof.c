@@ -120,3 +120,75 @@ void tof_poll(void) {
         return;
     }
 }
+
+// ---------------- wiring diagnostic ("D" command) ----------------
+// Leaves every LPN low; the caller re-runs tof_init_all() afterwards.
+
+static int scan_tof_addrs(uint8_t *found, int max) {  // 0x29 and our 0x30.. range only
+    int n = 0;
+    for (uint8_t a = 0x29; a < TOF_ADDR_BASE + TOF_COUNT; a++) {
+        if (a > 0x29 && a < TOF_ADDR_BASE) continue;
+        uint8_t b;
+        if (i2c_read_timeout_us(I2C_PORT, a, &b, 1, false, 2000) == 1 && n < max) found[n++] = a;
+    }
+    return n;
+}
+
+// Is something on the far end of this LPN wire pulling it up? A powered breakout normally has a
+// pull-up on LPN; a loose wire (or an unpowered board) leaves the pin low.
+static bool lpn_pulled_up(uint pin) {
+    gpio_init(pin);
+    gpio_set_dir(pin, GPIO_OUT);
+    gpio_put(pin, 0);  // discharge first (also avoids the RP2350 pull-down latch erratum)
+    sleep_ms(2);
+    gpio_set_dir(pin, GPIO_IN);
+    gpio_disable_pulls(pin);
+    sleep_ms(5);
+    bool high = gpio_get(pin);
+    gpio_set_dir(pin, GPIO_OUT);
+    gpio_put(pin, 0);
+    return high;
+}
+
+void tof_diag(void) {
+    uint8_t found[8];
+    bool sense[TOF_COUNT];
+    int alone[TOF_COUNT];
+    tof_stop_all();
+    i2c_set_baudrate(I2C_PORT, I2C_SLOW_HZ);
+    for (int i = 0; i < TOF_COUNT; i++) {
+        gpio_init(TOF_LPN_PINS[i]);
+        gpio_set_dir(TOF_LPN_PINS[i], GPIO_OUT);
+        gpio_put(TOF_LPN_PINS[i], 0);
+    }
+    sleep_ms(20);
+
+    int n = scan_tof_addrs(found, 8);
+    printf("I diag all_lpn_low:");
+    for (int k = 0; k < n; k++) printf(" 0x%02x", found[k]);
+    printf(n ? "  <- a sensor ignores its LPN (LPN wire loose or on the wrong pin)\n" : " none (good)\n");
+
+    int sensed_any = 0;
+    for (int i = 0; i < TOF_COUNT; i++) {
+        sense[i] = lpn_pulled_up(TOF_LPN_PINS[i]);
+        sensed_any += sense[i];
+        gpio_put(TOF_LPN_PINS[i], 1);
+        sleep_ms(20);
+        int m = scan_tof_addrs(found, 8);
+        alone[i] = m ? found[0] : 0;
+        printf("I diag S%d lpn=GP%u lpn_pullup=%s alone:", i + 1, TOF_LPN_PINS[i], sense[i] ? "yes" : "no");
+        for (int k = 0; k < m; k++) printf(" 0x%02x", found[k]);
+        printf(m ? "\n" : " none\n");
+        gpio_put(TOF_LPN_PINS[i], 0);
+        sleep_ms(5);
+    }
+
+    for (int i = 0; i < TOF_COUNT; i++) {
+        const char *v;
+        if (alone[i]) v = "answers: wiring OK";
+        else if (sense[i]) v = "LPN wire and board power OK but no I2C answer: check its SDA (GP8), SCL (GP9) and GND";
+        else if (sensed_any) v = "LPN pin not pulled up like the others: check its LPN wire, then its VIN (3V3) and GND";
+        else v = "no answer (LPN sensing not possible with these boards): check LPN, VIN, GND, SDA, SCL";
+        printf("I diag S%d verdict: %s\n", i + 1, v);
+    }
+}

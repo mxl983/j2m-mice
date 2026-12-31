@@ -57,7 +57,7 @@ class PicoState:
         self.s_wall = None
         self.s_times = deque(maxlen=100)
         self.enc_hist = deque(maxlen=12)  # (t_s, enc1, enc2) for speed
-        self.log = deque(maxlen=60)
+        self.log = deque(maxlen=120)
         self.bad_lines = 0
 
     # ---- parsing ----
@@ -126,7 +126,7 @@ class PicoState:
                                 age_ms=None if t["wall"] is None else round((now - t["wall"]) * 1e3)))
             s = self.s
             out = dict(connected=self.connected, port=self.port, fw=self.fw, i2c_hz=self.i2c_hz, scan=self.scan,
-                       imu=dict(name=self.imu_name, addr=self.imu_addr), tof=tof, log=list(self.log)[-25:],
+                       imu=dict(name=self.imu_name, addr=self.imu_addr), tof=tof, log=list(self.log)[-80:],
                        status_hz=len([x for x in self.s_times if now - x < 1.0]), bad_lines=self.bad_lines,
                        s_age_ms=None if self.s_wall is None else round((now - self.s_wall) * 1e3))
             if s is not None:

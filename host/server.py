@@ -71,10 +71,10 @@ def make_handler(link: PicoLink, cfg: dict):
             elif self.path == "/api/stop":
                 link.stop()
             elif self.path == "/api/cmd":
-                cmd = {"zero": "Z", "info": "I", "reinit_tof": "T"}.get(body.get("cmd"))
+                cmd = {"zero": "Z", "info": "I", "reinit_tof": "T", "diag": "D"}.get(body.get("cmd"))
                 if cmd is None:
                     return self._send(400, b'{"error":"unknown cmd"}')
-                if cmd == "T":
+                if cmd in ("T", "D"):
                     link.stop()
                 link.send(cmd)
             else:

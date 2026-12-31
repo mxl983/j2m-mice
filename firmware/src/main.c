@@ -14,6 +14,7 @@
 //   Z                   zero encoder counts
 //   I                   print the info block again
 //   T                   re-run ToF init
+//   D                   ToF wiring diagnostic ("I diag ..." lines), then re-init
 //   B                   reboot into the USB bootloader (for flashing)
 
 #include <stdio.h>
@@ -201,6 +202,7 @@ static void handle_line(void) {
         case 'Z': encoders_zero(); printf("I zeroed\n"); break;
         case 'I': print_info(); break;
         case 'T': motors_set(0, 0); tof_stop_all(); boot_sensors(); break;
+        case 'D': motors_set(0, 0); tof_diag(); boot_sensors(); break;
         case 'B': motors_set(0, 0); tof_stop_all(); sleep_ms(50); reset_usb_boot(0, 0); break;
         default: break;
     }

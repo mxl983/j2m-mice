@@ -45,7 +45,9 @@ On a laptop without hardware: `python3 host/server.py --fake` and open http://lo
    failed and it fell back), IMU name.
 2. **ToF S1-S6**: each card should show ~30 Hz and its address 0x30-0x35. Put a hand in front of one
    sensor at a time and check the right card changes. An `absent` card means that sensor didn't
-   answer: check its LPN wire first (S1 GP12, S2 GP11, S3 GP10, S4 GP13, S5 GP14, S6 GP15).
+   answer: press **Diagnose ToF wiring** (bus & log panel). It tests each sensor alone and senses
+   each LPN wire, then prints a verdict per sensor (e.g. "check its SDA, SCL and GND").
+   LPN pins: S1 GP12, S2 GP11, S3 GP10, S4 GP13, S5 GP14, S6 GP15.
    Zones are shown in the sensor's raw order. Use the flip toggles while moving a box to the left
    edge of one sensor's view to find the flip `j2mouse/brain.py zone_flip` will need.
 3. **Encoders**: spin each wheel by hand. Count changes, and the A and B edge counters both climb.
