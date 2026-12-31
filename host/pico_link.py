@@ -73,11 +73,12 @@ class PicoState:
                 s = dict(t_us=int(v[0]), enc=[int(v[1]), int(v[2])], adc=int(v[3]),
                          edges=[int(v[4]), int(v[5]), int(v[6]), int(v[7])], bad=[int(v[8]), int(v[9])],
                          gyro=[float(x) for x in v[10:13]], accel=[float(x) for x in v[13:16]],
-                         imu_ok=v[16] == "1", duty=[int(v[17]), int(v[18])])
+                         imu_ok=v[16] == "1", duty=[int(v[17]), int(v[18])],
+                         int1=int(v[19]) if len(v) > 19 else None)
                 with self.lock:
                     self.s, self.s_wall = s, now
                     self.s_times.append(now)
-                    self.enc_hist.append((s["t_us"] / 1e6, s["enc"][0], s["enc"][1]))
+                    self.enc_hist.append((s["t_us"] / 1e6, s["enc"][0], s["enc"][1], s["int1"] or 0))
             elif kind == "F":
                 i = int(parts[1]) - 1
                 z = (len(parts) - 3) // 2
@@ -134,10 +135,11 @@ class PicoState:
 
     def _derived(self, s: dict, cfg: dict) -> dict:
         h = self.enc_hist
-        cps = [0.0, 0.0]
+        cps, int1_hz = [0.0, 0.0], 0.0
         if len(h) >= 2 and h[-1][0] > h[0][0]:
             dt = h[-1][0] - h[0][0]
             cps = [(h[-1][1] - h[0][1]) / dt, (h[-1][2] - h[0][2]) / dt]
+            int1_hz = (h[-1][3] - h[0][3]) / dt
         circ = 2 * math.pi * cfg["wheel_radius_m"]
         encs = []
         for k in range(2):
@@ -147,7 +149,7 @@ class PicoState:
                              edges_a=s["edges"][2 * k], edges_b=s["edges"][2 * k + 1], bad=s["bad"][k]))
         pin_v = s["adc"] * 3.3 / 4095
         return dict(enc=encs, adc=dict(raw=s["adc"], pin_v=round(pin_v, 3), scaled_v=round(pin_v * cfg["adc_divider"], 3)),
-                    gyro=s["gyro"], accel=s["accel"], imu_ok=s["imu_ok"], duty=s["duty"], pico_t=s["t_us"] / 1e6)
+                    gyro=s["gyro"], accel=s["accel"], imu_ok=s["imu_ok"], int1=s["int1"], int1_hz=round(int1_hz), duty=s["duty"], pico_t=s["t_us"] / 1e6)
 
 
 class PicoLink:
@@ -265,8 +267,8 @@ class FakePico:
         self.enc = [0.0, 0.0]
         self.duty = [0, 0]
         self.cmd_t = 0.0
-        self.pending = ["I boot fake", "I fw fake 0.0", "I i2c_hz 1000000", "I scan 0x30 0x31 0x32 0x33 0x34 0x68",
-                        "I imu MPU-6500 0x68"] + [f"I tof {i} ok 0x{0x2f + i:02x} " for i in range(1, 6)] + \
+        self.pending = ["I boot fake", "I fw fake 0.0", "I i2c_hz 1000000", "I scan 0x30 0x31 0x32 0x33 0x34",
+                        "I imu BMI160 spi0"] + [f"I tof {i} ok 0x{0x2f + i:02x} " for i in range(1, 6)] + \
                        ["I tof 6 absent 0x00 no answer at 0x29 or new address", "I ready"]
 
     def command(self, line: str) -> None:
@@ -291,7 +293,7 @@ class FakePico:
             w = 0.002 * (self.duty[1] - self.duty[0])
             out.append(f"S {t} {int(self.enc[0])} {int(self.enc[1])} 2480 {int(abs(self.enc[0]))} {int(abs(self.enc[0]))} "
                        f"{int(abs(self.enc[1]))} {int(abs(self.enc[1]))} 0 0 0.01 -0.02 {w + random.gauss(0, 0.01):.4f} "
-                       f"0.12 -0.05 9.79 1 {self.duty[0]} {self.duty[1]}")
+                       f"0.12 -0.05 9.79 1 {self.duty[0]} {self.duty[1]} {int((self.next_s - self.t0) * 100)}")
         for i in range(5):
             while now >= self.next_f[i]:
                 self.next_f[i] += 1 / 30

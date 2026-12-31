@@ -3,9 +3,10 @@
 //
 // Pico -> Pi (text lines, USB CDC):
 //   S <t_us> <enc1> <enc2> <adc_raw> <e1a> <e1b> <e2a> <e2b> <bad1> <bad2>
-//     <gx> <gy> <gz> <ax> <ay> <az> <imu_ok> <dutyA> <dutyB>                  50 Hz
+//     <gx> <gy> <gz> <ax> <ay> <az> <imu_ok> <dutyA> <dutyB> <int1>           50 Hz
 //     enc = quadrature count, eXa/eXb = edges seen on each encoder pin, bad = impossible
-//     transitions (both pins changed at once), gyro rad/s, accel m/s^2, duty -1000..1000
+//     transitions (both pins changed at once), gyro rad/s, accel m/s^2, duty -1000..1000,
+//     int1 = rising edges seen on the IMU's INT1 pin (data ready, ~100 Hz when wired)
 //   F <sensor 1-6> <t_us> <16 distances mm> <16 statuses (255 = no target)>  per ToF frame
 //   I <key> ...                                                              info / boot log
 // Pi -> Pico:
@@ -93,8 +94,14 @@ typedef struct {
 static encoder_t enc[2] = {{ENC1_A_PIN, ENC1_B_PIN}, {ENC2_A_PIN, ENC2_B_PIN}};
 static const int8_t QDEC[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 
+static volatile uint32_t imu_int1_edges = 0;
+
+// One GPIO callback per core in the SDK: encoders and the IMU's INT1 share it.
 static void enc_irq(uint gpio, uint32_t events) {
-    (void)events;
+    if (gpio == IMU_INT1_PIN) {
+        if (events & GPIO_IRQ_EDGE_RISE) imu_int1_edges++;
+        return;
+    }
     for (int i = 0; i < 2; i++) {
         encoder_t *e = &enc[i];
         if (gpio != e->pin_a && gpio != e->pin_b) continue;
@@ -125,6 +132,9 @@ static void encoders_init(void) {
         gpio_set_irq_enabled_with_callback(enc[i].pin_a, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, &enc_irq);
         gpio_set_irq_enabled(enc[i].pin_b, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
     }
+    gpio_init(IMU_INT1_PIN);
+    gpio_set_dir(IMU_INT1_PIN, GPIO_IN);
+    gpio_set_irq_enabled(IMU_INT1_PIN, GPIO_IRQ_EDGE_RISE, true);
 }
 
 static void encoders_zero(void) {
@@ -147,7 +157,7 @@ static void print_info(void) {
     printf("I fw %s\n", FW_VERSION);
     printf("I i2c_hz %lu\n", (unsigned long)tof_i2c_hz());
     i2c_scan_print();
-    printf("I imu %s 0x%02x\n", imu_present() ? imu_name() : (imu_addr() ? imu_name() : "none"), imu_addr());
+    printf("I imu %s %s\n", imu_name(), imu_where());
     for (int i = 0; i < TOF_COUNT; i++) {
         const tof_info_t *t = tof_info(i);
         printf("I tof %d %s 0x%02x %s\n", i + 1,
@@ -166,7 +176,7 @@ static void boot_sensors(void) {
     sleep_ms(20);
     i2c_set_baudrate(I2C_PORT, I2C_SLOW_HZ);
     imu_detect();
-    printf("I imu_detect %s 0x%02x\n", imu_name(), imu_addr());
+    printf("I imu_detect %s %s\n", imu_name(), imu_where());
     tof_init_all();
     print_info();
 }
@@ -237,11 +247,12 @@ int main(void) {
             if (now > next) next = now + STATUS_PERIOD_US;  // fell behind (e.g. ToF re-init)
             bool imu_ok = imu_present() && imu_read(g, a);
             uint16_t adc_raw = adc_read();
-            printf("S %llu %ld %ld %u %lu %lu %lu %lu %lu %lu %.4f %.4f %.4f %.3f %.3f %.3f %d %d %d\n",
+            printf("S %llu %ld %ld %u %lu %lu %lu %lu %lu %lu %.4f %.4f %.4f %.3f %.3f %.3f %d %d %d %lu\n",
                    (unsigned long long)now, (long)enc[0].count, (long)enc[1].count, adc_raw,
                    (unsigned long)enc[0].edges_a, (unsigned long)enc[0].edges_b, (unsigned long)enc[1].edges_a,
                    (unsigned long)enc[1].edges_b, (unsigned long)enc[0].bad, (unsigned long)enc[1].bad,
-                   g[0], g[1], g[2], a[0], a[1], a[2], imu_ok ? 1 : 0, duty_a, duty_b);
+                   g[0], g[1], g[2], a[0], a[1], a[2], imu_ok ? 1 : 0, duty_a, duty_b,
+                   (unsigned long)imu_int1_edges);
         }
         tof_poll();
     }

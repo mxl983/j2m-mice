@@ -1,7 +1,7 @@
 // Pin map and settings. Matches the wiring spec in README.md ("Wiring").
 #pragma once
 
-#define FW_VERSION "j2m-fw 0.1.0"
+#define FW_VERSION "j2m-fw 0.2.0"
 
 // ---- I2C0: 6x VL53L5CX (+ IMU, if one is on the bus) ----
 #define I2C_PORT        i2c0
@@ -17,6 +17,15 @@ static const unsigned TOF_LPN_PINS[TOF_COUNT] = {12, 11, 10, 13, 14, 15};
 #define TOF_ADDR_BASE   0x30
 #define TOF_RESOLUTION  16        // 16 = 4x4 zones (what the policy was trained on), 64 = 8x8
 #define TOF_FREQ_HZ     30
+
+// ---- IMU on SPI0 (module pins: SCL=SCK, SDA=MOSI, SDO/SA0=MISO, CS) ----
+#define IMU_SPI         spi0
+#define IMU_MISO_PIN    4         // module SDO / SA0
+#define IMU_CS_PIN      5         // module CS
+#define IMU_SCK_PIN     6         // module SCL
+#define IMU_MOSI_PIN    7         // module SDA
+#define IMU_INT1_PIN    2         // module INT1 (data ready); INT2 not connected
+#define IMU_SPI_HZ      1000000   // MPU-family config registers need <= 1 MHz
 
 // ---- TB6612FNG (STBY tied to 3V3) ----
 #define MOT_PWMA_PIN    16

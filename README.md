@@ -60,11 +60,11 @@ On a laptop without hardware: `python3 host/server.py --fake` and open http://lo
 
    and run `./setup.sh web`. Done when ▲ turns both wheels forward and both encoder speeds read
    positive.
-5. **IMU**: gyro z should read ~0 at rest and change sign when you turn the robot left vs right;
-   accel should show ~9.8 on the vertical axis. If the page says no IMU: the wiring spec has no IMU
-   lines, so it has to share I2C0 (SDA GP8, SCL GP9) + 3V3 + GND. Supported: MPU-6050/6500/9250
-   family, ICM-20948, ICM-42688-P, BMI160, LSM6DS3/DSL/DSO. Unknown chips still appear in the I2C
-   scan list.
+5. **IMU** (SPI0): the header shows the chip and `@spi0`. Gyro z should read ~0 at rest and change
+   sign when you turn the robot left vs right; accel should show ~9.8 on the vertical axis.
+   "INT1 data-ready pulses" should run at ~100/s: 0 means the INT1 wire (GP2). Supported (auto-
+   detected, SPI first, then I2C0): MPU-6500/9250 family, ICM-20948, ICM-42688-P, BMI160,
+   LSM6DS3/DSL/DSO.
 6. **ADC (GP28)**: raw counts and pin voltage. If it's a battery divider, set `adc_divider` (for
    example 3.0 for a 20k/10k divider) to read the battery voltage.
 
@@ -80,6 +80,7 @@ Safety: drive commands only last while a button or key is held. The Pi stops sen
 | TB6612FNG | STBY 3V3; PWMA GP16, AIN1 GP17, AIN2 GP18, BIN1 GP19, BIN2 GP20, PWMB GP21 |
 | Encoders | E1A GP26, E1B GP27, E2A GP3, E2B GP22 (internal pull-ups on) |
 | ADC | GP28 (ADC2) |
+| IMU (SPI0) | SCL GP6 (SCK), SDA GP7 (MOSI), SDO/SA0 GP4 (MISO), CS GP5, INT1 GP2; INT2 not connected; VCC 3V3, GND |
 | Pi Zero 2 ↔ Pico 2 | micro-USB (power + serial) |
 
 Boot: all LPN low, then each sensor is brought up alone and moved from 0x29 to 0x30+n, then
@@ -113,7 +114,7 @@ host/                    Pi Zero 2 side (Python 3, pyserial, stdlib only)
 ## Serial protocol (USB CDC, text lines)
 
 Pico → Pi: `S` 50 Hz status (time, encoder counts and edges, ADC, gyro rad/s, accel m/s², applied
-duty), `F <sensor> <t_us> <16 distances mm> <16 statuses>` for each ToF frame (status 255 = no
+duty, INT1 pulse count), `F <sensor> <t_us> <16 distances mm> <16 statuses>` for each ToF frame (status 255 = no
 target), `I ...` info and boot log. Pi → Pico: `M <dutyA> <dutyB>` (−1000..1000), `Z` zero
 encoders, `I` info, `T` re-init ToF, `B` reboot into the USB bootloader. Details at the top of
 `firmware/src/main.c`. Timestamps come from the Pico's clock, as `j2mouse/brain.py` expects for
