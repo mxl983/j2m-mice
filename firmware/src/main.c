@@ -1,4 +1,4 @@
-// j2m Pico 2 firmware, step 1: raw sensor telemetry + manual motor duty over USB serial.
+// j2m Pico 2 firmware: raw sensor telemetry + manual motor duty over USB serial.
 // No control loop and no policy: the Pi decides everything; the Pico only reports and obeys.
 //
 // Pico -> Pi (text lines, USB CDC):
@@ -15,6 +15,7 @@
 //   Z                   zero encoder counts
 //   I                   print the info block again
 //   T                   re-run ToF init
+//   E <mask>            ToF sensors in use (bit 0 = S1, e.g. 57 = S1,S4,S5,S6), then re-init
 //   D                   ToF wiring diagnostic ("I diag ..." lines), then re-init
 //   B                   reboot into the USB bootloader (for flashing)
 
@@ -225,9 +226,9 @@ static void print_info(void) {
     printf("I imu %s %s\n", imu_name(), imu_where());
     for (int i = 0; i < TOF_COUNT; i++) {
         const tof_info_t *t = tof_info(i);
-        printf("I tof %d %s 0x%02x %s\n", i + 1,
-               t->state == TOF_OK ? "ok" : t->state == TOF_FAIL ? "fail" : "absent", t->addr7, t->msg);
+        printf("I tof %d %s 0x%02x %s\n", i + 1, tof_state_name(t->state), t->addr7, t->msg);
     }
+    printf("I tof_mask 0x%02x\n", tof_mask());
     printf("I ready\n");
 }
 
@@ -266,6 +267,13 @@ static void handle_line(void) {
         case 'Z': encoders_zero(); printf("I zeroed\n"); break;
         case 'I': print_info(); break;
         case 'T': motors_set(0, 0); watchdog_disable(); tof_stop_all(); boot_sensors(); watchdog_enable(WATCHDOG_MS, true); break;
+        case 'E': {
+            long m = strtol(p + 1, NULL, 0);
+            motors_set(0, 0); watchdog_disable(); tof_stop_all();
+            tof_set_mask((uint8_t)m);
+            boot_sensors(); watchdog_enable(WATCHDOG_MS, true);
+            break;
+        }
         case 'D': motors_set(0, 0); watchdog_disable(); tof_diag(); boot_sensors(); watchdog_enable(WATCHDOG_MS, true); break;
         case 'B': motors_set(0, 0); watchdog_disable(); tof_stop_all(); sleep_ms(50); reset_usb_boot(0, 0); break;
         default: break;

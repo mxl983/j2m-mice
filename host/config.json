@@ -11,5 +11,22 @@
   "wheel_radius_m": 0.0236,
   "adc_divider": 1.0,
   "max_duty": 1000,
-  "tof_names": ["S1", "S2", "S3", "S4", "S5", "S6"]
+  "tof_names": ["S1", "S2", "S3", "S4", "S5", "S6"],
+  "tof_enabled": [1, 0, 0, 1, 1, 1],
+  "policy": {
+    "npz": "policy/policy_best.npz",
+    "sensor_map": {
+      "front": 1,
+      "front_left": 2,
+      "front_right": 3,
+      "side_left": 4,
+      "side_right": 5,
+      "rear": 6
+    },
+    "disabled_fill": "side",
+    "zone_flip": {
+      "default": [false, true]
+    },
+    "gyro_z_sign": "auto"
+  }
 }

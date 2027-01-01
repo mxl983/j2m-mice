@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>j2m bring-up</title>
+<title>j2m mouse</title>
 <style>
   :root {
     --bg: #0f1216; --panel: #171b21; --line: #2a313b; --text: #e6e9ee; --dim: #8a94a3;
@@ -47,19 +47,22 @@
   label.chk { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; color: var(--dim); text-transform: none; letter-spacing: 0; font-weight: 400; }
   #log { font: 11px/1.45 ui-monospace, Menlo, monospace; color: var(--dim); max-height: 320px; overflow: auto; white-space: pre-wrap; margin: 0; }
   .mono { font-family: ui-monospace, Menlo, monospace; }
+  #apStart { background: #1d4a2a; border-color: #2e6b3a; font-weight: 700; }
+  #apStop { background: #5a1e1b; border-color: #8c2f2a; font-weight: 700; }
+  .ap-running { outline: 2px solid var(--ok); }
   .warnbox { border: 1px solid #6b5420; color: var(--warn); background: #2a2210; border-radius: 6px; padding: 6px 8px; font-size: 12px; margin-top: 8px; display: none; }
 </style>
 </head>
 <body>
 <header>
-  <h1>j2m bring-up</h1>
+  <h1>j2m mouse</h1>
   <span id="conn" class="pill">connecting…</span>
   <span id="fw" class="pill">fw ?</span>
   <span id="reset" class="pill">reset ?</span>
   <span id="rate" class="pill">S ? Hz</span>
   <span id="i2c" class="pill">I2C ?</span>
   <span id="imuName" class="pill">IMU ?</span>
-  <span class="pill">manual only · policy off</span>
+  <span id="apPill" class="pill">policy off</span>
 </header>
 <main>
   <div style="display:grid; gap:14px; min-width:0">
@@ -104,6 +107,27 @@
     </section>
   </div>
   <div id="side" style="display:grid; gap:14px; align-content:start; min-width:0">
+    <section id="apBox">
+      <h2>Autopilot (trained policy)</h2>
+      <div class="row" style="margin-top:0"><span class="small" style="width:90px">max speed</span><input type="range" id="apV" min="10" max="100" value="30"><span id="apVv" class="mono">0.30 m/s</span></div>
+      <div class="row"><span class="small" style="width:90px">max turn</span><input type="range" id="apW" min="10" max="60" value="30"><span id="apWv" class="mono">3.0 rad/s</span></div>
+      <div class="row"><span class="small" style="width:90px">run for</span><input type="range" id="apT" min="5" max="300" step="5" value="30"><span id="apTv" class="mono">30 s</span></div>
+      <div class="row" style="display:grid; grid-template-columns:1fr 1fr; gap:8px">
+        <button id="apStart">▶ Start policy</button><button id="apStop">■ STOP</button>
+      </div>
+      <table style="margin-top:8px">
+        <tr><td>state</td><td id="apState" class="mono">off</td></tr>
+        <tr><td>time / steps</td><td id="apT2" class="mono">–</td></tr>
+        <tr><td>command v / ω</td><td id="apCmd" class="mono">–</td></tr>
+        <tr><td>wheels L / R (m/s)</td><td id="apWh" class="mono">–</td></tr>
+        <tr><td>duty L / R</td><td id="apDu" class="mono">–</td></tr>
+        <tr><td>speed limit fwd / rev</td><td id="apLim" class="mono">–</td></tr>
+        <tr><td>think time</td><td id="apTh" class="mono">–</td></tr>
+        <tr><td>gyro bias / sign</td><td id="apG" class="mono">–</td></tr>
+        <tr><td>sensors</td><td id="apS" class="small">–</td></tr>
+      </table>
+      <div class="small" style="margin-top:6px">Stands still 1 s to calibrate the gyro, then drives. Stops on STOP, Space, any drive button, leaving this tab, the time limit, or any fault (shown above).</div>
+    </section>
     <section>
       <h2>Drive (hold)</h2>
       <div class="pad">
@@ -178,10 +202,13 @@ function render(s) {
   s.tof.forEach((t, i) => {
     $('tn' + i).textContent = t.name;
     const live = t.age_ms !== null && t.age_ms < 500;
-    const label = live ? `${t.hz} Hz · ${t.addr || ''}` : t.state === 'ok' ? 'stale' : t.state;
-    pill($('ts' + i), label, live ? (t.hz >= 25 ? 'ok' : 'warn') : 'bad');
+    const off = t.state === 'off';
+    const label = off ? 'disabled' : live ? `${t.hz} Hz · ${t.addr || ''}` : t.state === 'ok' ? 'stale' : t.state;
+    pill($('ts' + i), label, off ? '' : live ? (t.hz >= 25 ? 'ok' : 'warn') : 'bad');
+    $('tof' + i).style.opacity = off ? 0.45 : 1;
     $('tm' + i).textContent = live ? '' : (t.msg || (t.state === 'unknown' ? 'waiting for Pico…' : ''));
-    if (t.dist) {
+    if (off) [...$('tz' + i).children].forEach(el => { el.className = 'z inv'; el.style.background = ''; el.textContent = '–'; });
+    if (t.dist && !off) {
       const cells = $('tz' + i).children, idx = order(t.dist.length);
       idx.forEach((k, j) => {
         const st = t.status[k], ok = st === 5 || st === 9, el = cells[j];
@@ -220,6 +247,7 @@ function render(s) {
     w.textContent = `No supported IMU answered on SPI0 or I2C0 (${s.imu.name}). Check the IMU wires: SCL→GP6, SDA→GP7, SDO/SA0→GP4, CS→GP5, VCC 3V3, GND.`;
   } else w.style.display = 'none';
 
+  renderAp(s);
   const c = s.config;
   $('mapping').textContent = `left wheel = ch ${c.left_motor}${c.invert_motor_a ? ', A inverted' : ''}${c.invert_motor_b ? ', B inverted' : ''}`;
   $('scan').textContent = s.scan && s.scan.length ? s.scan.join(' ') : 'none';
@@ -227,6 +255,37 @@ function render(s) {
   log.textContent = s.log.join('\n');
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
+
+function renderAp(s) {
+  const a = s.autopilot; if (!a) return;
+  const on = a.running;
+  $('apBox').classList.toggle('ap-running', on);
+  pill($('apPill'), on ? `POLICY DRIVING (${a.phase})` : 'policy off', on ? 'ok' : '');
+  $('apState').textContent = on ? a.phase : (a.phase === 'stopped' ? 'stopped: ' + a.reason : 'off');
+  $('apState').style.color = !on && a.phase === 'stopped' && !/time limit|stop pressed|manual/.test(a.reason) ? 'var(--bad)' : '';
+  if (a.steps !== undefined && a.phase !== 'off') {
+    $('apT2').textContent = `${f(a.t, 1)} s / ${a.steps}`;
+    $('apCmd').textContent = `${f(a.v, 2)} m/s / ${f(a.w, 2)} rad/s${a.brain_state === 'scared' ? ' (scared)' : ''}${a.unwedges ? ' · unwedges ' + a.unwedges : ''}`;
+    $('apWh').textContent = a.wheels ? `${f(a.wheels[0], 2)} / ${f(a.wheels[1], 2)}` : '–';
+    $('apDu').textContent = a.duty ? `${f(a.duty[0], 2)} / ${f(a.duty[1], 2)}` : '–';
+    $('apLim').textContent = a.limit ? `${f(a.limit[0], 2)} / ${f(a.limit[1], 2)} m/s` : '–';
+    $('apTh').textContent = `${f(a.think_ms, 1)} ms`;
+    $('apG').textContent = a.gyro_bias !== undefined ? `${f(a.gyro_bias, 4)} / ${a.gyro_sign > 0 ? '+' : '−'}` : '–';
+  }
+  const c = s.config, m = c.policy.sensor_map;
+  $('apS').textContent = Object.entries(m).map(([k, v]) => `${k}=S${v}${c.tof_enabled[v - 1] ? '' : ' (off' + (c.policy.disabled_fill === 'side' && k.startsWith('front_') ? ', uses side' : '') + ')'}`).join(' · ');
+}
+$('apV').oninput = () => $('apVv').textContent = (($('apV').value) / 100).toFixed(2) + ' m/s';
+$('apW').oninput = () => $('apWv').textContent = ($('apW').value / 10).toFixed(1) + ' rad/s';
+$('apT').oninput = () => $('apTv').textContent = $('apT').value + ' s';
+$('apStart').addEventListener('click', async () => {
+  if (!confirm('Start the policy?\n\nRobot on the floor, clear space around it, you ready to press STOP (or Space).\nIt stands still for 1 s first (gyro calibration).')) return;
+  const r = await fetch('/api/autopilot', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'start', v_cap: $('apV').value / 100, w_cap: $('apW').value / 10, seconds: +$('apT').value})});
+  const j = await r.json().catch(() => ({msg: 'no answer'}));
+  if (!j.ok) alert('Not started: ' + j.msg);
+});
+$('apStop').addEventListener('pointerdown', e => { e.preventDefault(); post('/api/autopilot', {action: 'stop'}); post('/api/stop'); });
 
 let failing = 0;
 async function poll() {

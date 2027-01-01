@@ -12,6 +12,13 @@ static VL53L5CX_ResultsData res;
 static tof_info_t info[TOF_COUNT];
 static uint32_t i2c_hz = I2C_FAST_HZ;
 static int rr = 0;
+static uint8_t mask = TOF_ENABLE_DEFAULT;
+
+void tof_set_mask(uint8_t m) { mask = m & ((1u << TOF_COUNT) - 1); }
+uint8_t tof_mask(void) { return mask; }
+const char *tof_state_name(tof_state_t s) {
+    return s == TOF_OK ? "ok" : s == TOF_FAIL ? "fail" : s == TOF_OFF ? "off" : "absent";
+}
 
 const tof_info_t *tof_info(int i) { return &info[i]; }
 uint32_t tof_i2c_hz(void) { return i2c_hz; }
@@ -33,6 +40,11 @@ static void assign_addresses(void) {
     sleep_ms(20);
     for (int i = 0; i < TOF_COUNT; i++) {
         uint8_t target = TOF_ADDR_BASE + i;
+        if (!(mask & (1u << i))) {  // disabled: LPN stays low, never touched
+            info[i] = (tof_info_t){TOF_OFF, 0, "disabled", 0, 0};
+            printf("I tof_addr %d off\n", i + 1);
+            continue;
+        }
         info[i] = (tof_info_t){TOF_ABSENT, 0, "no answer at 0x29 or new address", 0, 0};
         gpio_put(TOF_LPN_PINS[i], 1);
         sleep_ms(20);
@@ -89,9 +101,8 @@ int tof_init_all(void) {
         }
     }
     for (int i = 0; i < TOF_COUNT; i++)
-        printf("I tof %d %s 0x%02x %s\n", i + 1,
-               info[i].state == TOF_OK ? "ok" : info[i].state == TOF_FAIL ? "fail" : "absent",
-               info[i].state == TOF_ABSENT ? 0 : info[i].addr7, info[i].msg);
+        printf("I tof %d %s 0x%02x %s\n", i + 1, tof_state_name(info[i].state),
+               info[i].state == TOF_ABSENT || info[i].state == TOF_OFF ? 0 : info[i].addr7, info[i].msg);
     return n;
 }
 

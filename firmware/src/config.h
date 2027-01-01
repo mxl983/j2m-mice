@@ -1,7 +1,7 @@
 // Pin map and settings. Matches the wiring spec in README.md ("Wiring").
 #pragma once
 
-#define FW_VERSION "j2m-fw 0.3.0"
+#define FW_VERSION "j2m-fw 0.4.0"
 
 // ---- I2C0: 6x VL53L5CX (+ IMU, if one is on the bus) ----
 #define I2C_PORT        i2c0
@@ -17,6 +17,8 @@ static const unsigned TOF_LPN_PINS[TOF_COUNT] = {12, 11, 10, 13, 14, 15};
 #define TOF_ADDR_BASE   0x30
 #define TOF_RESOLUTION  16        // 16 = 4x4 zones (what the policy was trained on), 64 = 8x8
 #define TOF_FREQ_HZ     30
+// Sensors in use at boot (bit 0 = S1). The Pi sends "E <mask>" from host/config.json tof_enabled.
+#define TOF_ENABLE_DEFAULT 0x3F
 
 // ---- IMU on SPI0 (module pins: SCL=SCK, SDA=MOSI, SDO/SA0=MISO, CS) ----
 #define IMU_SPI         spi0

@@ -23,12 +23,12 @@ MNT=/mnt/j2m-pico
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
 
-install_runtime() {
-  if python3 -c "import serial" 2>/dev/null; then
-    say "python3-serial already installed"
+install_runtime() {  # pyserial for the Pico link, numpy for the policy (no torch / MuJoCo needed)
+  if python3 -c "import serial, numpy" 2>/dev/null; then
+    say "python3-serial and python3-numpy already installed"
   else
-    say "Installing python3-serial (sudo)"
-    sudo apt-get install -y python3-serial || { sudo apt-get update -y && sudo apt-get install -y python3-serial; }
+    say "Installing python3-serial and python3-numpy (sudo)"
+    sudo apt-get install -y python3-serial python3-numpy || { sudo apt-get update -y && sudo apt-get install -y python3-serial python3-numpy; }
   fi
 }
 

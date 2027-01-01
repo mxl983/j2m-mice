@@ -43,7 +43,9 @@ def find_port() -> str | None:
 class PicoState:
     def __init__(self, zones: int = 16):
         self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)  # notified on every S packet (autopilot pacing)
         self.zones = zones
+        self.tof_mask = None  # as the firmware reports it ("I tof_mask"); None = unknown / old fw
         self.connected = False
         self.port = None
         self.fw = None
@@ -81,6 +83,7 @@ class PicoState:
                     self.s, self.s_wall = s, now
                     self.s_times.append(now)
                     self.enc_hist.append((s["t_us"] / 1e6, s["enc"][0], s["enc"][1], s["int1"] or 0))
+                    self.cond.notify_all()
             elif kind == "F":
                 i = int(parts[1]) - 1
                 z = (len(parts) - 3) // 2
@@ -105,8 +108,12 @@ class PicoState:
             key = p[0] if p else ""
             if key in ("fw", "boot"):
                 self.fw = " ".join(p[1:])
+                if key == "boot":
+                    self.tof_mask = None
             elif key == "reset":
                 self.reset = " ".join(p[1:])
+            elif key == "tof_mask":
+                self.tof_mask = int(p[1], 16)
             elif key == "i2c_hz":
                 self.i2c_hz = int(p[1])
             elif key == "scan":
@@ -117,6 +124,10 @@ class PicoState:
             elif key == "tof" and len(p) >= 4:
                 t = self.tof[int(p[1]) - 1]
                 t.update(state=p[2], addr=p[3], msg=" ".join(p[4:]))
+
+    def note(self, text: str) -> None:
+        with self.lock:
+            self.log.append(f"{time.strftime('%H:%M:%S')} host: {text}")
 
     # ---- view ----
     def snapshot(self, cfg: dict) -> dict:
@@ -129,7 +140,7 @@ class PicoState:
                                 msg=t["msg"], dist=t["dist"], status=t["status"], hz=len(times),
                                 age_ms=None if t["wall"] is None else round((now - t["wall"]) * 1e3)))
             s = self.s
-            out = dict(connected=self.connected, port=self.port, fw=self.fw, reset=self.reset, i2c_hz=self.i2c_hz, scan=self.scan,
+            out = dict(connected=self.connected, port=self.port, fw=self.fw, reset=self.reset, tof_mask=self.tof_mask, i2c_hz=self.i2c_hz, scan=self.scan,
                        imu=dict(name=self.imu_name, addr=self.imu_addr), tof=tof, log=list(self.log)[-80:],
                        status_hz=len([x for x in self.s_times if now - x < 1.0]), bad_lines=self.bad_lines,
                        s_age_ms=None if self.s_wall is None else round((now - self.s_wall) * 1e3))
@@ -168,6 +179,7 @@ class PicoLink:
         self.duty_t = 0.0
         self.stop_evt = threading.Event()
         self._fake = FakePico() if fake else None
+        self.mask_sent = 0.0
 
     def start(self) -> None:
         threading.Thread(target=self._reader, daemon=True).start()
@@ -194,6 +206,28 @@ class PicoLink:
         self.duty = (max(-m, min(m, int(a))), max(-m, min(m, int(b))))
         self.duty_t = time.time()
 
+    def push(self) -> None:
+        """Send the current duty now instead of waiting for the 20 Hz resend."""
+        a, b = self.duty
+        self.send(f"M {a} {b}")
+
+    def wanted_mask(self) -> int:
+        return sum(1 << i for i, on in enumerate(self.cfg["tof_enabled"]) if on)
+
+    def _sync_mask(self) -> None:
+        """Switch ToF sensors on / off to match config "tof_enabled" (firmware 0.4+ reports its mask)."""
+        st, want = self.state, self.wanted_mask()
+        if st.tof_mask is None or st.tof_mask == want or time.time() - self.mask_sent < 20.0:
+            return
+        self.mask_sent = time.time()
+        st.note(f"switching ToF sensors to mask 0x{want:02x} (config tof_enabled), Pico re-inits them")
+        with st.lock:
+            st.tof_mask = None
+            for i, t in enumerate(st.tof):
+                if not want >> i & 1:
+                    t.update(state="off", dist=None, status=None, t_us=None, wall=None, msg="disabled")
+        self.send(f"E {want}")
+
     def stop(self) -> None:
         self.duty, self.duty_t = (0, 0), 0.0
         self.send("M 0 0")
@@ -212,6 +246,7 @@ class PicoLink:
         while not self.stop_evt.is_set():
             a, b = self.duty if time.time() - self.duty_t < DRIVE_FRESH_S else (0, 0)
             self.send(f"M {a} {b}")
+            self._sync_mask()
             time.sleep(0.05)
 
     def _reader(self) -> None:
@@ -272,9 +307,10 @@ class FakePico:
         self.enc = [0.0, 0.0]
         self.duty = [0, 0]
         self.cmd_t = 0.0
-        self.pending = ["I boot fake", "I fw fake 0.0", "I i2c_hz 1000000", "I scan 0x30 0x31 0x32 0x33 0x34",
+        self.mask = 0x3F
+        self.pending = ["I boot fake", "I fw fake 0.0", "I i2c_hz 1000000", "I scan 0x30 0x31 0x32 0x33 0x34 0x35",
                         "I imu BMI160 spi0"] + [f"I tof {i} ok 0x{0x2f + i:02x} " for i in range(1, 6)] + \
-                       ["I tof 6 absent 0x00 no answer at 0x29 or new address", "I ready"]
+                       ["I tof 6 ok 0x35", "I tof_mask 0x3f", "I ready"]
 
     def command(self, line: str) -> None:
         p = line.split()
@@ -283,7 +319,11 @@ class FakePico:
         elif p and p[0] == "Z":
             self.enc = [0.0, 0.0]
         elif p and p[0] == "I":
-            self.pending += ["I fw fake 0.0", "I ready"]
+            self.pending += ["I fw fake 0.0", f"I tof_mask 0x{self.mask:02x}", "I ready"]
+        elif p and p[0] == "E":
+            self.mask = int(p[1], 0)
+            self.pending += ["I boot fake"] + [f"I tof {i + 1} {'ok' if self.mask >> i & 1 else 'off'} 0x{0x30 + i:02x}"
+                                               for i in range(6)] + [f"I tof_mask 0x{self.mask:02x}", "I ready"]
 
     def lines(self) -> list[str]:
         out, self.pending = self.pending, []
@@ -299,7 +339,10 @@ class FakePico:
             out.append(f"S {t} {int(self.enc[0])} {int(self.enc[1])} 2480 {int(abs(self.enc[0]))} {int(abs(self.enc[0]))} "
                        f"{int(abs(self.enc[1]))} {int(abs(self.enc[1]))} 0 0 0.01 -0.02 {w + random.gauss(0, 0.01):.4f} "
                        f"0.12 -0.05 9.79 1 {self.duty[0]} {self.duty[1]} {int((self.next_s - self.t0) * 100)}")
-        for i in range(5):
+        for i in range(N_TOF):
+            if not self.mask >> i & 1:
+                self.next_f[i] = now
+                continue
             while now >= self.next_f[i]:
                 self.next_f[i] += 1 / 30
                 t = int((self.next_f[i] - self.t0) * 1e6)
