@@ -50,7 +50,8 @@ class Autopilot:
     def beat(self) -> None:
         self.heartbeat = time.time()
 
-    def start(self, v_cap: float, w_cap: float, seconds: float) -> tuple[bool, str]:
+    def start(self, v_cap: float, w_cap: float, seconds: float, dry: bool = False) -> tuple[bool, str]:
+        """dry: everything runs and is shown, but the motors stay braked."""
         with self.lock:
             if self.thread is not None and self.thread.is_alive():
                 return False, "already running"
@@ -59,7 +60,8 @@ class Autopilot:
                 return False, why
             self.stop_evt.clear()
             self.beat()
-            args = (max(0.05, min(float(v_cap), 2.5)), max(0.3, min(float(w_cap), 6.0)), max(1.0, min(float(seconds), 600.0)))
+            args = (max(0.05, min(float(v_cap), 2.5)), max(0.3, min(float(w_cap), 6.0)), max(1.0, min(float(seconds), 600.0)),
+                    bool(dry))
             self.thread = threading.Thread(target=self._run_safe, args=args, daemon=True)
             self.thread.start()
             return True, "started"
@@ -125,10 +127,10 @@ class Autopilot:
             self.status.update(kw)
 
     # ---------------- the loop ----------------
-    def _run_safe(self, v_cap: float, w_cap: float, seconds: float) -> None:
+    def _run_safe(self, v_cap: float, w_cap: float, seconds: float, dry: bool) -> None:
         reason = "done"
         try:
-            reason = self._run(v_cap, w_cap, seconds)
+            reason = self._run(v_cap, w_cap, seconds, dry)
         except Exception as e:  # noqa: BLE001
             import traceback
             traceback.print_exc()
@@ -147,7 +149,7 @@ class Autopilot:
                 return None
             return dict(st.s), [(t["dist"], t["status"], t["t_us"], t["wall"]) for t in st.tof]
 
-    def _run(self, v_cap: float, w_cap: float, seconds: float) -> str:
+    def _run(self, v_cap: float, w_cap: float, seconds: float, dry: bool) -> str:
         import numpy as np
         from j2mouse.brain import Measurements, level_rows
         from j2mouse.controller import LowLevelController
@@ -172,7 +174,7 @@ class Autopilot:
         lim_s = (brain.sensors.index("front"), brain.sensors.index("rear"))
         lim_rows = [level_rows(sc, s) for s in lim_s]
         self._set(phase="calibrating", reason="", steps=0, v=0.0, w=0.0, duty=[0, 0], think_ms=0.0,
-                  v_cap=v_cap, w_cap=w_cap, seconds=seconds, t=0.0, brain_state="idle", unwedges=0)
+                  v_cap=v_cap, w_cap=w_cap, seconds=seconds, dry=dry, t=0.0, brain_state="idle", unwedges=0)
 
         # ---- 1 s standing still: gyro bias and which way up the IMU is ----
         self.link.stop()
@@ -194,7 +196,7 @@ class Autopilot:
         sign_cfg = pc.get("gyro_z_sign", "auto")
         g_sign = (1.0 if az.mean() > 0 else -1.0) if sign_cfg == "auto" else float(sign_cfg)
         g_bias = float(gz.mean())
-        self._set(phase="running", gyro_bias=round(g_bias, 4), gyro_sign=g_sign)
+        self._set(phase="dry run (motors off)" if dry else "running", gyro_bias=round(g_bias, 4), gyro_sign=g_sign)
 
         # ---- control loop ----
         frozen = np.zeros(n_s)
@@ -204,7 +206,7 @@ class Autopilot:
         t0_wall = time.time()
         bad_track = [0.0, 0.0]
         lim_stamp = None
-        step = 0
+        step = skipped = 0
         while True:
             if self.stop_evt.is_set():
                 return self.last_stop_reason
@@ -215,6 +217,8 @@ class Autopilot:
             s, tof = p
             dt = (s["t_us"] - last) / 1e6
             last = s["t_us"]
+            if step and dt > 0.03:  # the Pi was slower than 50 Hz: packets in between were skipped
+                skipped += int(round(dt / 0.02)) - 1
             if now - self.heartbeat > HEARTBEAT_S:
                 return "web page stopped polling (closed or lost connection)"
             if now - t0_wall > seconds:
@@ -269,20 +273,23 @@ class Autopilot:
             dl, dr = ctrl.update(v, w, float(wheels[0]) / r_wheel, float(wheels[1]) / r_wheel, max(float(dt), 1e-3))
             if step == 0:
                 dl = dr = 0.0
-            self.link.drive(dl, dr)
-            self.link.push()
+            if dry:
+                self.link.stop()
+            else:
+                self.link.drive(dl, dr)
+                self.link.push()
 
             # a wheel pushed hard that doesn't follow: wrong direction / mapping / dead encoder
             for k, (du, ref, meas) in enumerate(((dl, ctrl.wl_ref * r_wheel, wheels[0]), (dr, ctrl.wr_ref * r_wheel, wheels[1]))):
                 wrong = abs(du) > 0.45 and abs(ref) > 0.15 and (meas * ref < 0 or abs(meas) < 0.03)
-                bad_track[k] = bad_track[k] + dt if wrong else 0.0
+                bad_track[k] = bad_track[k] + dt if wrong and not dry else 0.0
                 if bad_track[k] > 0.6:
                     side = ("left", "right")[k]
                     why = "turns the wrong way" if meas * ref < 0 else "doesn't turn (or its encoder reads nothing)"
                     return (f"{side} wheel {why} while driven at duty {du:+.2f}: check left_motor / invert_motor_* / "
                             f"left_encoder / invert_encoder_* with the Motors panel, wheels lifted")
             step += 1
-            self._set(steps=step, t=round(now - t0_wall, 1), v=round(v, 3), w=round(w, 3),
+            self._set(steps=step, skipped=skipped, t=round(now - t0_wall, 1), v=round(v, 3), w=round(w, 3),
                       duty=[round(dl, 3), round(dr, 3)], wheels=[round(float(x), 3) for x in wheels],
                       gyro_z=round(gyro_z, 3), think_ms=round(think, 2), brain_state=brain.state,
                       unwedges=brain.unwedges, limit=[round(ctrl.v_limit_fwd, 2), round(ctrl.v_limit_rev, 2)])

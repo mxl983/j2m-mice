@@ -83,7 +83,8 @@ def make_handler(link: PicoLink, cfg: dict, pilot: Autopilot):
                 link.stop()
             elif self.path == "/api/autopilot":
                 if body.get("action") == "start":
-                    ok, msg = pilot.start(body.get("v_cap", 0.3), body.get("w_cap", 3.0), body.get("seconds", 30))
+                    ok, msg = pilot.start(body.get("v_cap", 0.3), body.get("w_cap", 3.0), body.get("seconds", 30),
+                                          dry=bool(body.get("dry", False)))
                     return self._send(200 if ok else 409, json.dumps({"ok": ok, "msg": msg}).encode())
                 pilot.stop("stop pressed")
             elif self.path == "/api/cmd":
