@@ -277,7 +277,9 @@ class PicoLink:
             buf = b""
             try:
                 while not self.stop_evt.is_set():
-                    chunk = ser.read(4096)
+                    # block for the first byte, then take whatever is waiting: lines reach the
+                    # parser as they arrive (read(4096) waited for 4 KB, i.e. bursts every ~0.2 s)
+                    chunk = ser.read(max(1, min(ser.in_waiting, 65536)))
                     if not chunk:
                         continue
                     buf += chunk
