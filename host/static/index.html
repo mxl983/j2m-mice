@@ -55,6 +55,7 @@
   <h1>j2m bring-up</h1>
   <span id="conn" class="pill">connecting…</span>
   <span id="fw" class="pill">fw ?</span>
+  <span id="reset" class="pill">reset ?</span>
   <span id="rate" class="pill">S ? Hz</span>
   <span id="i2c" class="pill">I2C ?</span>
   <span id="imuName" class="pill">IMU ?</span>
@@ -79,6 +80,7 @@
         <tr><td>surface speed (m/s)</td><td id="e1m">–</td><td id="e2m">–</td></tr>
         <tr><td>edges on A / B pin</td><td id="e1e">–</td><td id="e2e">–</td></tr>
         <tr><td>bad transitions</td><td id="e1b">–</td><td id="e2b">–</td></tr>
+        <tr><td>noise (edge storm)</td><td id="e1n">–</td><td id="e2n">–</td></tr>
       </table>
       <div class="small" style="margin-top:6px">Spin a wheel by hand: both A and B edges should climb together. One pin stuck at 0 = that wire. Many bad transitions = noise or a loose wire.</div>
       <div class="row"><button data-cmd="zero">Zero encoders</button></div>
@@ -166,6 +168,7 @@ const f = (x, d) => x === undefined || x === null ? '–' : Number(x).toFixed(d)
 function render(s) {
   pill($('conn'), s.connected ? `Pico on ${s.port}` : 'Pico not connected', s.connected ? 'ok' : 'bad');
   pill($('fw'), s.fw || 'fw ?');
+  pill($('reset'), 'last reset: ' + (s.reset || '?'), /brownout|watchdog/.test(s.reset || '') ? 'bad' : '');
   pill($('rate'), `S ${s.status_hz} Hz`, s.status_hz >= 45 ? 'ok' : s.status_hz > 0 ? 'warn' : 'bad');
   pill($('i2c'), s.i2c_hz ? `I2C ${s.i2c_hz / 1000} kHz` : 'I2C ?', s.i2c_hz === 1000000 ? 'ok' : s.i2c_hz ? 'warn' : '');
   const imuFound = s.imu && s.imu.name && !['none', 'unknown', 'init failed'].includes(s.imu.name) && !s.imu.name.includes('needs');
@@ -199,6 +202,9 @@ function render(s) {
       $(`e${n}m`).textContent = f(e.mps, 3);
       $(`e${n}e`).textContent = `${e.edges_a} / ${e.edges_b}`;
       $(`e${n}b`).textContent = e.bad;
+      const nz = (s.noise || []).filter(x => x.startsWith('E' + n));
+      $(`e${n}n`).textContent = nz.length ? nz.join(' ') + ' NOISY' : 'none';
+      $(`e${n}n`).style.color = nz.length ? 'var(--bad)' : '';
     });
     ['x', 'y', 'z'].forEach((a, k) => { $('g' + a).textContent = f(s.gyro[k], 3); $('a' + a).textContent = f(s.accel[k], 2); });
     $('int1').textContent = s.int1 === null ? 'old firmware' : `${s.int1_hz}/s (total ${s.int1})`;

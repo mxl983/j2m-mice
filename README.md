@@ -70,6 +70,10 @@ On a laptop without hardware: `python3 host/server.py --fake` and open http://lo
 6. **ADC (GP28)**: raw counts and pin voltage. If it's a battery divider, set `adc_divider` (for
    example 3.0 for a 20k/10k divider) to read the battery voltage.
 
+If the Pico ever stalls, its watchdog resets it within 2 s; the header shows the last reset
+reason ("brownout" = the supply dipped). A pin firing an impossible number of edges (floating or
+noisy wire) is muted for a second and flagged "NOISY" instead of swamping the Pico.
+
 Safety: drive commands only last while a button or key is held. The Pi stops sending after
 0.3 s without input, and the Pico stops the motors on its own if no command arrives for 0.4 s
 (page closed, Wi-Fi drop, crash).

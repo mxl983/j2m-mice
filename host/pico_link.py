@@ -51,6 +51,7 @@ class PicoState:
         self.scan: list[str] = []
         self.imu_name = "unknown"
         self.imu_addr = None
+        self.reset = None
         self.tof = [dict(id=i + 1, state="unknown", addr=None, msg="", dist=None, status=None, t_us=None,
                          wall=None, times=deque(maxlen=60)) for i in range(N_TOF)]
         self.s = None  # last S packet (dict)
@@ -74,7 +75,8 @@ class PicoState:
                          edges=[int(v[4]), int(v[5]), int(v[6]), int(v[7])], bad=[int(v[8]), int(v[9])],
                          gyro=[float(x) for x in v[10:13]], accel=[float(x) for x in v[13:16]],
                          imu_ok=v[16] == "1", duty=[int(v[17]), int(v[18])],
-                         int1=int(v[19]) if len(v) > 19 else None)
+                         int1=int(v[19]) if len(v) > 19 else None,
+                         noise=int(v[20]) if len(v) > 20 else 0)
                 with self.lock:
                     self.s, self.s_wall = s, now
                     self.s_times.append(now)
@@ -103,6 +105,8 @@ class PicoState:
             key = p[0] if p else ""
             if key in ("fw", "boot"):
                 self.fw = " ".join(p[1:])
+            elif key == "reset":
+                self.reset = " ".join(p[1:])
             elif key == "i2c_hz":
                 self.i2c_hz = int(p[1])
             elif key == "scan":
@@ -125,7 +129,7 @@ class PicoState:
                                 msg=t["msg"], dist=t["dist"], status=t["status"], hz=len(times),
                                 age_ms=None if t["wall"] is None else round((now - t["wall"]) * 1e3)))
             s = self.s
-            out = dict(connected=self.connected, port=self.port, fw=self.fw, i2c_hz=self.i2c_hz, scan=self.scan,
+            out = dict(connected=self.connected, port=self.port, fw=self.fw, reset=self.reset, i2c_hz=self.i2c_hz, scan=self.scan,
                        imu=dict(name=self.imu_name, addr=self.imu_addr), tof=tof, log=list(self.log)[-80:],
                        status_hz=len([x for x in self.s_times if now - x < 1.0]), bad_lines=self.bad_lines,
                        s_age_ms=None if self.s_wall is None else round((now - self.s_wall) * 1e3))
@@ -149,7 +153,8 @@ class PicoState:
                              edges_a=s["edges"][2 * k], edges_b=s["edges"][2 * k + 1], bad=s["bad"][k]))
         pin_v = s["adc"] * 3.3 / 4095
         return dict(enc=encs, adc=dict(raw=s["adc"], pin_v=round(pin_v, 3), scaled_v=round(pin_v * cfg["adc_divider"], 3)),
-                    gyro=s["gyro"], accel=s["accel"], imu_ok=s["imu_ok"], int1=s["int1"], int1_hz=round(int1_hz), duty=s["duty"], pico_t=s["t_us"] / 1e6)
+                    gyro=s["gyro"], accel=s["accel"], imu_ok=s["imu_ok"], int1=s["int1"], int1_hz=round(int1_hz),
+                    noise=[n for k, n in enumerate(("E1A", "E1B", "E2A", "E2B", "INT1")) if s["noise"] >> k & 1], duty=s["duty"], pico_t=s["t_us"] / 1e6)
 
 
 class PicoLink:

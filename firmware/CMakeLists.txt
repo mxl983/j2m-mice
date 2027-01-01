@@ -21,7 +21,7 @@ target_include_directories(j2m_fw PRIVATE src vl53l5cx)
 target_compile_options(j2m_fw PRIVATE -Wall -Wno-unused-function)
 # Own USB product name, so the Pi finds this board and never a different Pico (e.g. a MicroPython one)
 target_compile_definitions(j2m_fw PRIVATE USBD_PRODUCT="j2m-mouse")
-target_link_libraries(j2m_fw pico_stdlib hardware_i2c hardware_spi hardware_pwm hardware_adc)
+target_link_libraries(j2m_fw pico_stdlib hardware_i2c hardware_spi hardware_pwm hardware_adc hardware_watchdog)
 
 pico_enable_stdio_usb(j2m_fw 1)
 pico_enable_stdio_uart(j2m_fw 0)

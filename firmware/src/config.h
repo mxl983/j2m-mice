@@ -1,7 +1,7 @@
 // Pin map and settings. Matches the wiring spec in README.md ("Wiring").
 #pragma once
 
-#define FW_VERSION "j2m-fw 0.2.0"
+#define FW_VERSION "j2m-fw 0.3.0"
 
 // ---- I2C0: 6x VL53L5CX (+ IMU, if one is on the bus) ----
 #define I2C_PORT        i2c0
@@ -46,6 +46,9 @@ static const unsigned TOF_LPN_PINS[TOF_COUNT] = {12, 11, 10, 13, 14, 15};
 // ---- ADC ----
 #define ADC_PIN         28
 #define ADC_INPUT       2
+
+// ---- Safety ----
+#define WATCHDOG_MS     2000      // main loop stalled this long -> the Pico resets itself
 
 // ---- Telemetry ----
 #define STATUS_PERIOD_US 20000    // "S" line at 50 Hz

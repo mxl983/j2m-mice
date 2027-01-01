@@ -3,10 +3,11 @@
 //
 // Pico -> Pi (text lines, USB CDC):
 //   S <t_us> <enc1> <enc2> <adc_raw> <e1a> <e1b> <e2a> <e2b> <bad1> <bad2>
-//     <gx> <gy> <gz> <ax> <ay> <az> <imu_ok> <dutyA> <dutyB> <int1>           50 Hz
+//     <gx> <gy> <gz> <ax> <ay> <az> <imu_ok> <dutyA> <dutyB> <int1> <noise>   50 Hz
 //     enc = quadrature count, eXa/eXb = edges seen on each encoder pin, bad = impossible
 //     transitions (both pins changed at once), gyro rad/s, accel m/s^2, duty -1000..1000,
-//     int1 = rising edges seen on the IMU's INT1 pin (data ready, ~100 Hz when wired)
+//     int1 = rising edges seen on the IMU's INT1 pin (data ready, ~100 Hz when wired),
+//     noise = bitmask E1A|E1B<<1|E2A<<2|E2B<<3|INT1<<4 of pins muted for an edge storm last second
 //   F <sensor 1-6> <t_us> <16 distances mm> <16 statuses (255 = no target)>  per ToF frame
 //   I <key> ...                                                              info / boot log
 // Pi -> Pico:
@@ -27,7 +28,9 @@
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
 #include "hardware/pwm.h"
+#include "hardware/structs/powman.h"
 #include "hardware/sync.h"
+#include "hardware/watchdog.h"
 #include "imu.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
@@ -97,8 +100,28 @@ static const int8_t QDEC[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1,
 
 static volatile uint32_t imu_int1_edges = 0;
 
+// Edge-storm guard: a floating or noisy input can fire interrupts faster than anything else can
+// run (USB included), which makes the Pico drop off the host. A real encoder channel gives < 10
+// edges per ms at full wheel speed, so a pin with more than STORM_EDGES in 1 ms is muted; the
+// main loop reports it ("I noise ...") and re-arms it once a second.
+#define STORM_EDGES 50
+#define N_GPIO 48
+static uint32_t win_start[N_GPIO];
+static uint16_t win_edges[N_GPIO];
+static volatile uint32_t muted_mask = 0;  // bit per GPIO, set by the IRQ
+
+static bool storm(uint gpio) {
+    uint32_t now = time_us_32();
+    if (now - win_start[gpio] > 1000) { win_start[gpio] = now; win_edges[gpio] = 0; }
+    if (++win_edges[gpio] <= STORM_EDGES) return false;
+    gpio_set_irq_enabled(gpio, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false);
+    muted_mask |= 1u << gpio;
+    return true;
+}
+
 // One GPIO callback per core in the SDK: encoders and the IMU's INT1 share it.
 static void enc_irq(uint gpio, uint32_t events) {
+    if (gpio < N_GPIO && storm(gpio)) return;
     if (gpio == IMU_INT1_PIN) {
         if (events & GPIO_IRQ_EDGE_RISE) imu_int1_edges++;
         return;
@@ -138,6 +161,27 @@ static void encoders_init(void) {
     gpio_set_irq_enabled(IMU_INT1_PIN, GPIO_IRQ_EDGE_RISE, true);
 }
 
+static const uint WATCHED_PINS[5] = {ENC1_A_PIN, ENC1_B_PIN, ENC2_A_PIN, ENC2_B_PIN, IMU_INT1_PIN};
+static const char *WATCHED_NAMES[5] = {"E1A", "E1B", "E2A", "E2B", "INT1"};
+static uint32_t noise_bits = 0;  // bit k = WATCHED_PINS[k] was muted during the last second
+
+static void service_noise(void) {  // once a second
+    uint32_t m = muted_mask, bits = 0;
+    for (int k = 0; k < 5; k++) {
+        uint pin = WATCHED_PINS[k];
+        if (!(m & (1u << pin))) continue;
+        bits |= 1u << k;
+        printf("I noise %s GP%u edge storm: muted for 1 s (floating or noisy wire)\n", WATCHED_NAMES[k], pin);
+        uint32_t irq = (pin == IMU_INT1_PIN) ? GPIO_IRQ_EDGE_RISE : (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
+        uint32_t save = save_and_disable_interrupts();
+        muted_mask &= ~(1u << pin);
+        restore_interrupts(save);
+        gpio_acknowledge_irq(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
+        gpio_set_irq_enabled(pin, irq, true);
+    }
+    noise_bits = bits;
+}
+
 static void encoders_zero(void) {
     uint32_t s = save_and_disable_interrupts();
     for (int i = 0; i < 2; i++) enc[i].count = enc[i].edges_a = enc[i].edges_b = enc[i].bad = 0;
@@ -154,8 +198,28 @@ static void i2c_scan_print(void) {
     printf("\n");
 }
 
+static char reset_reason[48] = "?";
+
+static void read_reset_reason(void) {
+    uint32_t r = powman_hw->chip_reset;
+    uint32_t wd_count = watchdog_hw->scratch[0];  // survives watchdog resets, cleared at power-on
+    if (watchdog_enable_caused_reboot()) {
+        watchdog_hw->scratch[0] = ++wd_count;
+        snprintf(reset_reason, sizeof reset_reason, "watchdog (%lu since power-on)", (unsigned long)wd_count);
+    } else {
+        watchdog_hw->scratch[0] = 0;
+        const char *why = (r & POWMAN_CHIP_RESET_HAD_BOR_BITS) ? "brownout (supply dipped)"
+                          : (r & POWMAN_CHIP_RESET_HAD_POR_BITS) ? "power-on"
+                          : (r & POWMAN_CHIP_RESET_HAD_RUN_LOW_BITS) ? "RUN pin"
+                          : (r & POWMAN_CHIP_RESET_HAD_RESCUE_BITS) ? "rescue"
+                          : "software/flash";
+        snprintf(reset_reason, sizeof reset_reason, "%s", why);
+    }
+}
+
 static void print_info(void) {
     printf("I fw %s\n", FW_VERSION);
+    printf("I reset %s\n", reset_reason);
     printf("I i2c_hz %lu\n", (unsigned long)tof_i2c_hz());
     i2c_scan_print();
     printf("I imu %s %s\n", imu_name(), imu_where());
@@ -201,9 +265,9 @@ static void handle_line(void) {
         }
         case 'Z': encoders_zero(); printf("I zeroed\n"); break;
         case 'I': print_info(); break;
-        case 'T': motors_set(0, 0); tof_stop_all(); boot_sensors(); break;
-        case 'D': motors_set(0, 0); tof_diag(); boot_sensors(); break;
-        case 'B': motors_set(0, 0); tof_stop_all(); sleep_ms(50); reset_usb_boot(0, 0); break;
+        case 'T': motors_set(0, 0); watchdog_disable(); tof_stop_all(); boot_sensors(); watchdog_enable(WATCHDOG_MS, true); break;
+        case 'D': motors_set(0, 0); watchdog_disable(); tof_diag(); boot_sensors(); watchdog_enable(WATCHDOG_MS, true); break;
+        case 'B': motors_set(0, 0); watchdog_disable(); tof_stop_all(); sleep_ms(50); reset_usb_boot(0, 0); break;
         default: break;
     }
 }
@@ -221,6 +285,7 @@ static void poll_commands(void) {
 }
 
 int main(void) {
+    read_reset_reason();
     motors_init();  // first: driver pins in a known state (brake) as early as possible
     motors_set(0, 0);
     stdio_init_all();
@@ -237,10 +302,13 @@ int main(void) {
 
     sleep_ms(500);  // let the sensors power up and give the host a moment to open the port
     boot_sensors();
+    watchdog_enable(WATCHDOG_MS, true);  // after the slow ToF firmware uploads
 
     uint64_t next = time_us_64();
     float g[3] = {0}, a[3] = {0};
+    uint64_t next_noise = time_us_64() + 1000000;
     while (true) {
+        watchdog_update();
         poll_commands();
         uint64_t now = time_us_64();
         if ((duty_a || duty_b) && now - last_cmd_us > MOT_TIMEOUT_MS * 1000ull) motors_set(0, 0);
@@ -249,13 +317,14 @@ int main(void) {
             if (now > next) next = now + STATUS_PERIOD_US;  // fell behind (e.g. ToF re-init)
             bool imu_ok = imu_present() && imu_read(g, a);
             uint16_t adc_raw = adc_read();
-            printf("S %llu %ld %ld %u %lu %lu %lu %lu %lu %lu %.4f %.4f %.4f %.3f %.3f %.3f %d %d %d %lu\n",
+            printf("S %llu %ld %ld %u %lu %lu %lu %lu %lu %lu %.4f %.4f %.4f %.3f %.3f %.3f %d %d %d %lu %lu\n",
                    (unsigned long long)now, (long)enc[0].count, (long)enc[1].count, adc_raw,
                    (unsigned long)enc[0].edges_a, (unsigned long)enc[0].edges_b, (unsigned long)enc[1].edges_a,
                    (unsigned long)enc[1].edges_b, (unsigned long)enc[0].bad, (unsigned long)enc[1].bad,
                    g[0], g[1], g[2], a[0], a[1], a[2], imu_ok ? 1 : 0, duty_a, duty_b,
-                   (unsigned long)imu_int1_edges);
+                   (unsigned long)imu_int1_edges, (unsigned long)noise_bits);
         }
+        if (now >= next_noise) { next_noise = now + 1000000; service_noise(); }
         tof_poll();
     }
 }
